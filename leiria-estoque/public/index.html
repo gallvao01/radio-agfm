@@ -35,10 +35,11 @@
         <a href="#/movimentar" data-route="movimentar"><span class="ico">⇅</span><span>Movimentar</span></a>
         <a href="#/estoque" data-route="estoque"><span class="ico">▤</span><span>Estoque</span></a>
         <a href="#/historico" data-route="historico"><span class="ico">☰</span><span>Histórico</span></a>
-        <a href="#/usuarios" data-route="usuarios" class="admin-only"><span class="ico">☺</span><span>Usuários</span></a>
+        <a href="#/admin" data-route="admin"><span class="ico">⚙</span><span>Admin</span></a>
       </nav>
       <div class="user-box">
         <span id="user-name"></span>
+        <small id="user-role" class="muted"></small>
         <button class="link" id="btn-password" type="button">Trocar senha</button>
         <button class="link" id="btn-logout" type="button">Sair</button>
       </div>
@@ -88,7 +89,8 @@
       <h2 id="user-title">Novo usuário</h2>
       <label>Nome<input name="name" required maxlength="120"></label>
       <label>Usuário (login)<input name="username" required maxlength="60" autocapitalize="none" pattern="[a-z0-9._\-]{3,60}"></label>
-      <label>Perfil<select name="role"><option value="operador">Operador (registra movimentações e produtos)</option><option value="admin">Administrador (tudo + usuários e cancelamentos)</option></select></label>
+      <label>Cargo<select name="role_id" required></select></label>
+      <p class="small muted" id="user-role-desc"></p>
       <label><span id="user-pwd-label">Senha provisória</span><input name="password" type="text" minlength="8" autocomplete="off"></label>
       <label class="check" id="user-active-wrap" hidden><input type="checkbox" name="active"> Acesso ativo</label>
       <p class="muted small">A pessoa será obrigada a trocar a senha provisória no primeiro acesso.</p>
@@ -107,6 +109,41 @@
       <div class="actions"><button class="btn" value="cancel" formnovalidate>Voltar</button><button class="btn danger" type="submit">Cancelar movimentação</button></div>
     </form>
   </dialog>
+
+  <dialog id="dlg-role" class="wide">
+    <form id="role-form" method="dialog">
+      <h2 id="role-title">Novo cargo</h2>
+      <div class="grid2">
+        <label>Nome do cargo *<input name="name" required maxlength="60" placeholder="Ex.: Operador de armazém"></label>
+        <label>Descrição<input name="description" maxlength="300" placeholder="Para que serve este cargo"></label>
+      </div>
+      <fieldset>
+        <legend>O que este cargo pode fazer</legend>
+        <div id="role-perms" class="perm-grid"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Categorias que o cargo enxerga</legend>
+        <p class="small muted">Deixe todas desmarcadas para liberar todas. Marcando algumas, o cargo só vê e movimenta produtos dessas categorias.</p>
+        <div id="role-cats" class="perm-grid"></div>
+      </fieldset>
+      <p class="form-error" hidden></p>
+      <div class="actions"><button class="btn danger-outline" type="button" id="role-delete" hidden>Excluir cargo</button><span class="spacer"></span><button class="btn" value="cancel" formnovalidate>Cancelar</button><button class="btn primary" type="submit">Salvar</button></div>
+    </form>
+  </dialog>
+
+  <!-- Assistente de IA -->
+  <button id="ai-fab" class="ai-fab" type="button" hidden aria-controls="ai-panel" aria-expanded="false"><span aria-hidden="true">✦</span> Assistente</button>
+  <aside id="ai-panel" class="ai-panel" hidden aria-label="Assistente de IA">
+    <header class="ai-head">
+      <div><strong>Assistente Leiria</strong><span class="small muted">Pergunte sobre o estoque ou o sistema</span></div>
+      <div class="ai-head-actions"><button class="link small" id="ai-clear" type="button">Nova conversa</button><button class="icon-btn" id="ai-close" type="button" aria-label="Fechar">✕</button></div>
+    </header>
+    <div id="ai-log" class="ai-log" aria-live="polite"></div>
+    <form id="ai-form" class="ai-form">
+      <textarea id="ai-input" rows="1" maxlength="2000" placeholder="Ex.: quanto tenho de soja?" aria-label="Sua pergunta"></textarea>
+      <button class="btn primary" type="submit" id="ai-send">Enviar</button>
+    </form>
+  </aside>
 
   <div id="toast" role="status" aria-live="polite" hidden></div>
   <script src="app.js"></script>

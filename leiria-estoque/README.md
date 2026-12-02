@@ -5,11 +5,15 @@ App web para controlar o estoque da Fazenda Leiria: **defensivos** (que você me
 ## O que tem
 
 - **Login** com usuário e senha. No primeiro acesso, cada pessoa é obrigada a trocar a senha provisória.
+- **Assistente de IA** (botão "Assistente" no canto da tela): responde na hora, em português, perguntas como "quanto tenho de soja?", "quanto glifosato saiu este mês?", "o que foi aplicado no talhão 3?" ou "como cancelo um lançamento?". Consulta o estoque e o histórico de verdade (nunca inventa números), respeita o cargo de quem pergunta e pode pesquisar na web (cotações, bulas).
 - **Painel**: soja e milho em estoque (sacas e toneladas), gráfico de entradas × saídas de grãos nos últimos 6 meses, alertas de estoque baixo, defensivos em estoque e últimas movimentações.
 - **Movimentar**: registra entradas (compra, colheita) e saídas (aplicação, venda). Campos: quantidade, data, fornecedor/destino, talhão, nota fiscal, lote, valor unitário e observações. O app **não deixa registrar saída maior que o estoque**.
 - **Estoque**: cadastro de produtos (nome, categoria, tipo/classe, unidade, princípio ativo, fabricante, estoque mínimo), com busca e filtros.
 - **Histórico**: todas as movimentações com filtros por produto, categoria, tipo e período, e **exportação para planilha (CSV, abre no Excel)**.
-- **Usuários** (só para administradores): criar pessoas com perfil *Operador* ou *Administrador*, bloquear acesso e redefinir senha.
+- **Administração**:
+  - **Usuários**: criar, escolher o cargo, bloquear acesso, redefinir senha e ver o último acesso.
+  - **Cargos**: cada cargo tem uma lista de permissões (ver painel, registrar entradas, registrar saídas, cadastrar produtos, ver valores em R$, exportar, cancelar, usar a IA, gerenciar usuários, ver atividades, baixar backup) e pode ser **limitado a algumas categorias**, por exemplo um cargo "Armazém" que só vê e movimenta Grão. Vêm prontos: Administrador (fixo, acesso total), Gerente, Operador e Consulta, e você pode criar outros.
+  - **Atividades**: registro de tudo o que foi feito (logins, tentativas de login erradas, lançamentos, cancelamentos, produtos, usuários, cargos, exportações e perguntas à IA), com filtros.
 
 ## Para não perder nada
 
@@ -17,7 +21,8 @@ App web para controlar o estoque da Fazenda Leiria: **defensivos** (que você me
 - **Movimentações nunca são apagadas.** Se algo foi lançado errado, um administrador *cancela* informando o motivo. O registro continua no histórico (riscado, com quem cancelou e por quê) e deixa de contar no estoque.
 - Produtos não são excluídos, apenas desativados, para manter o histórico.
 - Cada movimentação guarda quem a registrou.
-- Botão **Backup completo** (administrador): baixa um arquivo JSON com todos os produtos, movimentações e usuários.
+- Botão **Backup completo** (em Administração): baixa um arquivo JSON com produtos, movimentações, cargos, usuários e atividades.
+- Lançamentos feitos ao mesmo tempo por várias pessoas são tratados com segurança: o saldo nunca fica negativo e um lançamento não é cancelado duas vezes.
 
 ## Como rodar no computador (teste)
 
@@ -47,9 +52,21 @@ Abra `http://localhost:5180`. Sem configuração de MySQL, o app usa um banco SQ
 | `DB_PASSWORD` | senha do MySQL |
 | `DB_NAME` | nome do banco |
 | `ADMIN_PASSWORD` | senha inicial do admin (opcional) |
+| `ANTHROPIC_API_KEY` | chave da API da Anthropic, para ligar o assistente de IA |
+| `AI_MODEL` | opcional; padrão `claude-opus-5-5` |
+| `AI_WEB_SEARCH` | opcional; `0` desliga a pesquisa na web do assistente |
 | `PORT` | definida pela hospedagem |
 
-As tabelas são criadas automaticamente na primeira execução, já com **Soja** e **Milho** cadastrados (em sacas de 60 kg).
+As tabelas são criadas automaticamente na primeira execução, já com **Soja** e **Milho** cadastrados (em sacas de 60 kg) e os cargos padrão. Quem já usava a versão anterior é atualizado sozinho: o antigo "admin" vira Administrador e os demais viram Operador.
+
+### Assistente de IA
+
+Crie uma chave em [platform.claude.com](https://platform.claude.com) e coloque em `ANTHROPIC_API_KEY`. Sem a chave, o app funciona normalmente e o botão do assistente não aparece.
+
+- Usa o Claude Opus 5.5 com esforço baixo e resposta em tempo real (as palavras aparecem conforme são geradas), para responder rápido.
+- Só consulta dados: não registra nem altera nada. Ele enxerga apenas o que o cargo de quem pergunta pode ver (categorias, histórico, valores em R$).
+- Cada pessoa pode fazer até 15 perguntas por minuto. Cada pergunta é cobrada pela Anthropic por uso; uma pergunta típica custa poucos centavos de dólar.
+- Se a resposta for recusada por segurança, o servidor tenta automaticamente outro modelo (*fallback*).
 Use **HTTPS** (domínio com certificado): o cookie de login é marcado como seguro automaticamente.
 
 ## Testes
@@ -58,9 +75,13 @@ Use **HTTPS** (domínio com certificado): o cookie de login é marcado como segu
 npm test
 ```
 
+Para rodar os mesmos testes contra um MySQL vazio: `TEST_MYSQL=1 DB_HOST=... DB_USER=... DB_PASSWORD=... DB_NAME=... npm test`.
+
 ## Estrutura
 
-- `server/index.js`: API (login, produtos, movimentações, painel, usuários, backup)
-- `server/db.js`: banco de dados (MySQL ou SQLite) e criação das tabelas
+- `server/index.js`: API (login, produtos, movimentações, painel, administração, IA, backup)
+- `server/ai.js`: assistente de IA (instruções, ferramentas de consulta, streaming)
+- `server/permissions.js`: lista de permissões e cargos padrão
+- `server/db.js`: banco de dados (MySQL ou SQLite), criação das tabelas e migração
 - `public/`: interface (`index.html`, `app.js`, `style.css`)
-- `test/api.test.js`: teste do fluxo completo
+- `test/api.test.js`: testes do fluxo completo, das permissões e da IA (com cliente simulado)

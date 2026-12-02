@@ -1,8 +1,12 @@
-process.env.SQLITE_FILE = ':memory:';
-delete process.env.DB_NAME;
+// Por padrão roda com SQLite em memória. Com TEST_MYSQL=1 usa o MySQL das variáveis DB_* (banco vazio).
+if (!process.env.TEST_MYSQL) {
+  process.env.SQLITE_FILE = ':memory:';
+  delete process.env.DB_NAME;
+}
+delete process.env.ANTHROPIC_API_KEY;
 const test = require('node:test');
 const assert = require('node:assert');
-const { app, db } = require('../server/index');
+const { app, db, setAssistantClient, parseNumber } = require('../server/index');
 
 let base;
 let server;
@@ -19,6 +23,13 @@ async function call(user, method, path, body) {
   let data; try { data = JSON.parse(text); } catch { data = text; }
   return { status: res.status, data };
 }
+async function newUser(admin, username, roleName, extraRole) {
+  const roles = (await call(admin, 'GET', '/roles')).data;
+  const role = roles.find((r) => r.name === roleName) || extraRole;
+  assert.equal((await call(admin, 'POST', '/users', { username, name: username, password: 'temp12345', role_id: role.id })).status, 201);
+  await call(username, 'POST', '/login', { username, password: 'temp12345' });
+  assert.equal((await call(username, 'POST', '/me/password', { current: 'temp12345', next: `${username}-senha-1` })).status, 200);
+}
 
 test.before(async () => {
   await db.init();
@@ -27,9 +38,24 @@ test.before(async () => {
 });
 test.after(() => server.close());
 
+test('números no padrão brasileiro', () => {
+  assert.equal(parseNumber('12,5'), 12.5);
+  assert.equal(parseNumber('1.250'), 1250);
+  assert.equal(parseNumber('1.250,75'), 1250.75);
+  assert.equal(parseNumber('12.5'), 12.5);
+  assert.equal(parseNumber('1.5'), 1.5);
+  assert.equal(parseNumber('0.250'), 0.25);
+  assert.equal(parseNumber('0,250'), 0.25);
+  assert.equal(parseNumber('12.345.678'), 12345678);
+  assert.ok(Number.isNaN(parseNumber('abc')));
+  assert.ok(Number.isNaN(parseNumber('1e5')));
+  assert.ok(Number.isNaN(parseNumber('')));
+});
+
 test('fluxo completo', async () => {
   assert.equal((await call('a', 'GET', '/me')).status, 401);
   assert.equal((await call('a', 'POST', '/login', { username: 'admin', password: 'errada' })).status, 401);
+  assert.equal((await call('a', 'POST', '/login', { username: 'ninguem', password: 'x' })).status, 401);
   assert.equal((await call('a', 'POST', '/login', { username: 'admin', password: 'Leiria@2026' })).status, 200);
 
   // senha provisória bloqueia o resto
@@ -37,6 +63,10 @@ test('fluxo completo', async () => {
   assert.equal(blocked.status, 403);
   assert.equal(blocked.data.mustChangePassword, true);
   assert.equal((await call('a', 'POST', '/me/password', { current: 'Leiria@2026', next: 'NovaSenha123' })).status, 200);
+  const me = (await call('a', 'GET', '/me')).data;
+  assert.equal(me.roleName, 'Administrador');
+  assert.ok(me.permissions.includes('usuarios.gerenciar'));
+  assert.equal(me.ai, false); // sem chave da API
 
   const products = (await call('a', 'GET', '/products')).data;
   const soja = products.find((p) => p.name === 'Soja');
@@ -52,7 +82,11 @@ test('fluxo completo', async () => {
   assert.equal((await call('a', 'POST', '/products', { name: 'glifosato 480', category: 'Defensivo', unit: 'L' })).status, 409);
 
   assert.equal((await call('a', 'POST', '/movements', { type: 'entrada', product_id: soja.id, quantity: '1.250,5', date: '2026-11-10' })).status, 201);
+  assert.equal((await call('a', 'POST', '/movements', { type: 'entrada', product_id: soja.id, quantity: '1.000', date: '2026-11-11' })).status, 201);
   assert.equal((await call('a', 'POST', '/movements', { type: 'entrada', product_id: gli, quantity: '100', date: '2026-11-10', unit_price: '32,90' })).status, 201);
+  assert.equal((await call('a', 'POST', '/movements', { type: 'entrada', product_id: gli, quantity: '1', date: '2099-01-01' })).status, 400);
+  const tomorrow = new Date(Date.now() + 864e5).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
+  assert.equal((await call('a', 'POST', '/movements', { type: 'entrada', product_id: gli, quantity: '1', date: tomorrow })).status, 400);
   const tooMuch = await call('a', 'POST', '/movements', { type: 'saida', product_id: gli, quantity: '150', date: '2026-11-11' });
   assert.equal(tooMuch.status, 400);
   assert.match(tooMuch.data.error, /insuficiente/);
@@ -62,23 +96,61 @@ test('fluxo completo', async () => {
   let list = (await call('a', 'GET', '/products')).data;
   assert.equal(list.find((p) => p.id === gli).stock, 40);
   assert.equal(list.find((p) => p.id === gli).low, true);
-  assert.equal(list.find((p) => p.id === soja.id).stock, 1250.5);
+  assert.equal(list.find((p) => p.id === soja.id).stock, 2250.5);
 
   const dash = (await call('a', 'GET', '/dashboard')).data;
   assert.equal(dash.lowStock.length, 1);
   assert.equal(dash.series.length, 2);
+  assert.equal(dash.series[0].name, 'Soja');
 
-  // operador
-  assert.equal((await call('a', 'POST', '/users', { username: 'joao', name: 'João', password: 'temp12345' })).status, 201);
-  await call('o', 'POST', '/login', { username: 'joao', password: 'temp12345' });
-  await call('o', 'POST', '/me/password', { current: 'temp12345', next: 'joao-senha-1' });
-  assert.equal((await call('o', 'GET', '/users')).status, 403);
-  assert.equal((await call('o', 'POST', `/movements/${out.data.id}/cancel`, { reason: 'x' })).status, 403);
-  assert.equal((await call('o', 'POST', '/movements', { type: 'saida', product_id: gli, quantity: '10', date: '2026-11-12' })).status, 201);
+  // operador: registra, mas não cancela nem administra
+  await newUser('a', 'joao', 'Operador');
+  assert.equal((await call('joao', 'GET', '/users')).status, 403);
+  assert.equal((await call('joao', 'POST', `/movements/${out.data.id}/cancel`, { reason: 'x' })).status, 403);
+  assert.equal((await call('joao', 'GET', '/movements.csv')).status, 403);
+  assert.equal((await call('joao', 'POST', '/movements', { type: 'saida', product_id: gli, quantity: '10', date: '2026-11-12' })).status, 201);
+  // operador não vê valores
+  const joaoMovs = (await call('joao', 'GET', `/movements?product_id=${gli}`)).data;
+  assert.ok(joaoMovs.every((m) => !('unit_price' in m)));
+
+  // consulta: só olha
+  await newUser('a', 'ana', 'Consulta');
+  assert.equal((await call('ana', 'GET', '/dashboard')).status, 200);
+  assert.equal((await call('ana', 'POST', '/movements', { type: 'entrada', product_id: gli, quantity: '1', date: '2026-11-12' })).status, 403);
+  assert.equal((await call('ana', 'POST', '/products', { name: 'X', category: 'Outros', unit: 'un' })).status, 403);
+
+  // cargo personalizado limitado a grãos e só a entradas
+  const role = await call('a', 'POST', '/roles', {
+    name: 'Armazém', description: 'Recebe grãos', permissions: ['estoque.ver', 'mov.entrada', 'historico.ver', 'hackear.tudo'], categories: ['Grão'],
+  });
+  assert.equal(role.status, 201);
+  await newUser('a', 'pedro', 'Armazém');
+  const pedroMe = (await call('pedro', 'GET', '/me')).data;
+  assert.deepEqual(pedroMe.categories, ['Grão']);
+  assert.ok(!pedroMe.permissions.includes('hackear.tudo'));
+  const pedroProducts = (await call('pedro', 'GET', '/products')).data;
+  assert.deepEqual(pedroProducts.map((p) => p.category), ['Grão', 'Grão']);
+  assert.equal((await call('pedro', 'POST', '/movements', { type: 'entrada', product_id: gli, quantity: '1', date: '2026-11-12' })).status, 400);
+  assert.equal((await call('pedro', 'POST', '/movements', { type: 'saida', product_id: soja.id, quantity: '1', date: '2026-11-12' })).status, 403);
+  assert.equal((await call('pedro', 'POST', '/movements', { type: 'entrada', product_id: soja.id, quantity: '30', date: '2026-11-12' })).status, 201);
+  const pedroMovs = (await call('pedro', 'GET', '/movements')).data;
+  assert.ok(pedroMovs.length && pedroMovs.every((m) => m.category === 'Grão'));
+  assert.equal((await call('pedro', 'GET', '/dashboard')).status, 403);
+
+  // não pode excluir cargo em uso; Administrador é fixo
+  const roles = (await call('a', 'GET', '/roles')).data;
+  const adminRole = roles.find((r) => r.name === 'Administrador');
+  assert.equal((await call('a', 'DELETE', `/roles/${role.data.id}`, {})).status, 400);
+  assert.equal((await call('a', 'PUT', `/roles/${adminRole.id}`, { name: 'X', permissions: ['painel.ver'] })).status, 400);
+  // não pode tirar o próprio acesso sendo o único administrador
+  const meId = (await call('a', 'GET', '/me')).data.id;
+  assert.equal((await call('a', 'PUT', `/users/${meId}`, { active: false })).status, 400);
+  assert.equal((await call('a', 'PUT', `/users/${meId}`, { role_id: roles.find((r) => r.name === 'Operador').id })).status, 400);
 
   // cancelar a entrada deixaria negativo
   const movs = (await call('a', 'GET', `/movements?product_id=${gli}`)).data;
   const entrada = movs.find((m) => m.type === 'entrada');
+  assert.equal(entrada.unit_price, 32.9);
   assert.equal((await call('a', 'POST', `/movements/${entrada.id}/cancel`, { reason: 'erro' })).status, 400);
   assert.equal((await call('a', 'POST', `/movements/${out.data.id}/cancel`, { reason: 'lançado errado' })).status, 200);
   list = (await call('a', 'GET', '/products')).data;
@@ -88,12 +160,97 @@ test('fluxo completo', async () => {
 
   const csv = await call('a', 'GET', '/movements.csv?canceled=1');
   assert.match(csv.data, /Glifosato 480/);
+  assert.match(csv.data, /Valor total/);
   assert.equal((await call('a', 'GET', '/backup')).status, 200);
-  assert.equal((await call('o', 'GET', '/backup')).status, 403);
+  assert.equal((await call('joao', 'GET', '/backup')).status, 403);
+
+  // registro de atividades
+  const auditRows = (await call('a', 'GET', '/audit')).data;
+  const actions = auditRows.map((r) => r.action);
+  for (const a of ['login', 'login.falhou', 'produto.criado', 'entrada.registrada', 'saida.registrada', 'movimentacao.cancelada', 'cargo.criado', 'usuario.criado', 'backup.baixado']) {
+    assert.ok(actions.includes(a), `faltou ${a}`);
+  }
+  assert.equal((await call('joao', 'GET', '/audit')).status, 403);
 
   // desativar usuário derruba a sessão
   const joao = (await call('a', 'GET', '/users')).data.find((u) => u.username === 'joao');
   await call('a', 'PUT', `/users/${joao.id}`, { active: false });
-  assert.equal((await call('o', 'GET', '/me')).status, 401);
-  assert.equal((await call('a', 'POST', '/logout', {})).status, 200);
+  assert.equal((await call('joao', 'GET', '/me')).status, 401);
+});
+
+test('assistente de IA (cliente simulado)', async () => {
+  assert.equal((await call('a', 'POST', '/ai/chat', { messages: [{ role: 'user', content: 'oi' }] })).status, 503);
+
+  const calls = [];
+  const fake = {
+    beta: {
+      messages: {
+        stream(params) {
+          calls.push(JSON.parse(JSON.stringify(params)));
+          const handlers = {};
+          const first = calls.length === 1;
+          const message = first
+            ? { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'consultar_estoque', input: { busca: 'soja' } }] }
+            : { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Você tem **2.250,5 sc** de soja.' }] };
+          return {
+            on(ev, cb) { handlers[ev] = cb; return this; },
+            async finalMessage() {
+              if (!first) for (const piece of ['Você tem ', '**2.250,5 sc** de soja.']) handlers.text?.(piece);
+              return message;
+            },
+          };
+        },
+      },
+    },
+  };
+  setAssistantClient(fake, { webSearch: false });
+  assert.equal((await call('a', 'GET', '/me')).data.ai, true);
+  const res = await call('a', 'POST', '/ai/chat', { messages: [{ role: 'user', content: 'Quanto tenho de soja?' }] });
+  assert.equal(res.status, 200);
+  const events = res.data.split('\n\n').filter(Boolean).map((l) => JSON.parse(l.slice(6)));
+  const text = events.filter((e) => e.type === 'text').map((e) => e.text).join('');
+  assert.equal(text, 'Você tem **2.250,5 sc** de soja.');
+  assert.ok(events.some((e) => e.type === 'status'));
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(calls[0].model, 'claude-opus-5-5');
+  assert.deepEqual(calls[0].output_config, { effort: 'low' });
+  assert.equal(calls[0].fallbacks, 'default');
+  // a ferramenta devolveu o saldo real para o modelo
+  const toolResult = calls[1].messages.at(-1).content[0];
+  assert.equal(toolResult.type, 'tool_result');
+  const payload = JSON.parse(toolResult.content);
+  assert.equal(payload.produtos[0].name, 'Soja');
+  assert.equal(payload.produtos[0].stock, 2280.5);
+
+  // cargo limitado a grãos: a IA não enxerga defensivos nem o histórico se não tiver permissão
+  calls.length = 0;
+  const roles = (await call('a', 'GET', '/roles')).data;
+  const armazem = roles.find((r) => r.name === 'Armazém');
+  await call('a', 'PUT', `/roles/${armazem.id}`, { name: 'Armazém', permissions: ['estoque.ver', 'mov.entrada', 'ia.usar'], categories: ['Grão'] });
+  const r2 = await call('pedro', 'POST', '/ai/chat', { messages: [{ role: 'user', content: 'tudo' }] });
+  assert.equal(r2.status, 200);
+  assert.deepEqual(calls[0].tools.map((t) => t.name), ['consultar_estoque']);
+  const p2 = JSON.parse(calls[1].messages.at(-1).content[0].content);
+  assert.ok(p2.produtos.every((p) => p.category === 'Grão'));
+
+  // totais da ferramenta de histórico vêm do banco inteiro, não só da lista
+  const { runAiToolForTest } = require('../server/index');
+  const adminUser = { permissions: ['historico.ver', 'valores.ver'], categories: null };
+  const t = await runAiToolForTest('consultar_movimentacoes', { produto: 'soja', limite: 1 }, adminUser);
+  assert.equal(t.lancamentos.length, 1);
+  assert.equal(t.total_lancamentos, 3);
+  assert.equal(t.totais_por_produto.Soja.entradas, 2280.5);
+
+  // sem permissão de IA
+  assert.equal((await call('ana', 'POST', '/ai/chat', { messages: [{ role: 'user', content: 'oi' }] })).status, 200);
+  await call('a', 'PUT', `/roles/${roles.find((r) => r.name === 'Consulta').id}`, { name: 'Consulta', permissions: ['painel.ver'] });
+  assert.equal((await call('ana', 'POST', '/ai/chat', { messages: [{ role: 'user', content: 'oi' }] })).status, 403);
+  // excluir/renomear cargo padrão não volta ao reiniciar
+  const consulta = (await call('a', 'GET', '/roles')).data.find((r) => r.name === 'Consulta');
+  await call('a', 'PUT', `/roles/${consulta.id}`, { name: 'Somente leitura', permissions: ['painel.ver'] });
+  await db.init();
+  const names = (await call('a', 'GET', '/roles')).data.map((r) => r.name);
+  assert.ok(names.includes('Somente leitura') && !names.includes('Consulta'));
+  // pedido mal formado
+  assert.equal((await call('a', 'POST', '/ai/chat', { messages: [{ role: 'assistant', content: 'oi' }] })).status, 400);
 });

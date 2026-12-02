@@ -5,6 +5,7 @@
 const path = require('path');
 const fs = require('fs');
 const bcrypt = require('bcryptjs');
+const { DEFAULT_ROLES } = require('./permissions');
 
 const useMysql = !!process.env.DB_NAME;
 let driver;
@@ -31,7 +32,18 @@ if (useMysql) {
       return { lastInsertRowid: r.insertId, changes: r.affectedRows };
     },
     async exec(sql) { await pool.query(sql); },
+    // Em caso de impasse entre transações (deadlock) o MySQL desfaz uma delas; tentamos de novo.
     async transaction(fn) {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await this.transactionOnce(fn);
+        } catch (e) {
+          if (attempt >= 3 || !['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].includes(e.code)) throw e;
+          await new Promise((r) => setTimeout(r, 20 * attempt + Math.random() * 30));
+        }
+      }
+    },
+    async transactionOnce(fn) {
       const conn = await pool.getConnection();
       const tx = {
         async all(sql, params = []) { const [rows] = await conn.query(sql, params); return rows; },
@@ -69,15 +81,21 @@ if (useMysql) {
       return { lastInsertRowid: Number(r.lastInsertRowid), changes: r.changes };
     },
   };
-  // SQLite é síncrono e de processo único: uma fila garante que transações não se misturem.
+  // SQLite usa uma conexão só. Tudo passa por uma fila: assim uma transação nunca
+  // "engole" comandos de outra requisição que chegaram durante um await.
   let queue = Promise.resolve();
+  const enqueue = (fn) => {
+    const job = queue.then(fn);
+    queue = job.catch(() => {});
+    return job;
+  };
   driver = {
     kind: 'sqlite',
-    all: s.all,
-    run: s.run,
-    async exec(sql) { sdb.exec(sql); },
+    all: (sql, params) => enqueue(() => s.all(sql, params)),
+    run: (sql, params) => enqueue(() => s.run(sql, params)),
+    exec: (sql) => enqueue(() => { sdb.exec(sql); }),
     transaction(fn) {
-      const job = queue.then(async () => {
+      return enqueue(async () => {
         sdb.exec('BEGIN IMMEDIATE');
         try {
           const out = await fn({ ...s });
@@ -88,8 +106,6 @@ if (useMysql) {
           throw e;
         }
       });
-      queue = job.catch(() => {});
-      return job;
     },
   };
 }
@@ -114,8 +130,27 @@ function schema() {
       name ${str(120)} NOT NULL,
       password_hash ${str(100)} NOT NULL,
       role ${str(20)} NOT NULL DEFAULT 'operador',
+      role_id ${intT},
       active ${intT} NOT NULL DEFAULT 1,
       must_change_password ${intT} NOT NULL DEFAULT 0,
+      created_at ${str(30)} NOT NULL
+    )${tail}`,
+    `CREATE TABLE IF NOT EXISTS roles (
+      id ${id},
+      name ${str(60)} NOT NULL UNIQUE,
+      description ${str(300)},
+      permissions TEXT NOT NULL,
+      categories TEXT,
+      is_system ${intT} NOT NULL DEFAULT 0,
+      created_at ${str(30)} NOT NULL
+    )${tail}`,
+    `CREATE TABLE IF NOT EXISTS audit_log (
+      id ${id},
+      user_id ${intT},
+      user_name ${str(120)},
+      action ${str(60)} NOT NULL,
+      details TEXT,
+      ip ${str(60)},
       created_at ${str(30)} NOT NULL
     )${tail}`,
     `CREATE TABLE IF NOT EXISTS sessions (
@@ -158,22 +193,60 @@ function schema() {
   ];
 }
 
+async function addColumn(table, def) {
+  try {
+    await driver.exec(`ALTER TABLE ${table} ADD COLUMN ${def}`);
+  } catch { /* coluna já existe */ }
+}
+
 async function init() {
   for (const sql of schema()) await driver.exec(sql);
-  try {
-    await driver.exec('CREATE INDEX idx_mov_product ON movements (product_id)');
-  } catch { /* já existe */ }
-  try {
-    await driver.exec('CREATE INDEX idx_mov_date ON movements (date)');
-  } catch { /* já existe */ }
+  await addColumn('users', `role_id ${driver.kind === 'mysql' ? 'INT' : 'INTEGER'}`);
+  for (const idx of [
+    'CREATE INDEX idx_mov_product ON movements (product_id)',
+    'CREATE INDEX idx_mov_date ON movements (date)',
+    'CREATE INDEX idx_audit_date ON audit_log (created_at)',
+  ]) {
+    try { await driver.exec(idx); } catch { /* já existe */ }
+  }
 
   const now = new Date().toISOString();
-  const admin = await get('SELECT id FROM users LIMIT 1');
-  if (!admin) {
+  // Cargos padrão: criados só quando ainda não há nenhum cargo. Depois o administrador pode
+  // renomear ou excluir os que não usa, e eles não voltam ao reiniciar.
+  const anyRole = await get('SELECT id FROM roles LIMIT 1');
+  if (!anyRole) {
+    for (const r of DEFAULT_ROLES) {
+      await run('INSERT INTO roles (name, description, permissions, categories, is_system, created_at) VALUES (?, ?, ?, NULL, ?, ?)',
+        [r.name, r.description, JSON.stringify(r.permissions), r.system, now]);
+    }
+  }
+  // O cargo fixo (Administrador) sempre existe e sempre tem todas as permissões, inclusive as de versões novas.
+  const adminDef = DEFAULT_ROLES.find((r) => r.system);
+  let adminRole = await get('SELECT id FROM roles WHERE is_system = 1 ORDER BY id LIMIT 1');
+  if (!adminRole) {
+    const taken = await get('SELECT id FROM roles WHERE name = ?', [adminDef.name]);
+    const ins = await run('INSERT INTO roles (name, description, permissions, categories, is_system, created_at) VALUES (?, ?, ?, NULL, 1, ?)',
+      [taken ? `${adminDef.name} (sistema)` : adminDef.name, adminDef.description, JSON.stringify(adminDef.permissions), now]);
+    adminRole = { id: ins.lastInsertRowid };
+  }
+  await run('UPDATE roles SET permissions = ?, categories = NULL WHERE id = ?', [JSON.stringify(adminDef.permissions), adminRole.id]);
+
+  // Migração da versão anterior (coluna role = 'admin' | 'operador'; ainda sem cargo).
+  const pending = await get('SELECT id FROM users WHERE role_id IS NULL LIMIT 1');
+  if (pending) {
+    const operRole = (await get("SELECT id FROM roles WHERE name = 'Operador'"))
+      || (await get('SELECT id FROM roles WHERE is_system = 0 ORDER BY id LIMIT 1'))
+      || adminRole;
+    await run("UPDATE users SET role_id = ? WHERE role_id IS NULL AND role = 'admin'", [adminRole.id]);
+    await run('UPDATE users SET role_id = ? WHERE role_id IS NULL', [operRole.id]);
+  }
+
+  const anyUser = await get('SELECT id FROM users LIMIT 1');
+  if (!anyUser) {
     const pwd = process.env.ADMIN_PASSWORD || 'Leiria@2026';
     await run(
-      'INSERT INTO users (username, name, password_hash, role, active, must_change_password, created_at) VALUES (?, ?, ?, ?, 1, 1, ?)',
-      ['admin', 'Administrador', bcrypt.hashSync(pwd, 10), 'admin', now]
+      'INSERT INTO users (username, name, password_hash, role, role_id, active, must_change_password, created_at) VALUES (?, ?, ?, ?, ?, 1, 1, ?)',
+      ['admin', 'Administrador', bcrypt.hashSync(pwd, 10), 'admin', adminRole.id, now]
     );
   }
   const anyProduct = await get('SELECT id FROM products LIMIT 1');

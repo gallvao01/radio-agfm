@@ -5,11 +5,14 @@ const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const bcrypt = require('bcryptjs');
 const db = require('./db');
+const { PERMISSIONS, cleanPermissions } = require('./permissions');
+const ai = require('./ai');
 
 const CATEGORIES = ['Defensivo', 'Grão', 'Fertilizante', 'Semente', 'Combustível', 'Outros'];
 const UNITS = ['L', 'mL', 'kg', 'g', 'sc', 't', 'un'];
 const SESSION_DAYS = 30;
 const COOKIE = 'leiria_sess';
+const DUMMY_HASH = bcrypt.hashSync('senha-inexistente', 10);
 
 const app = express();
 app.set('trust proxy', 1);
@@ -36,27 +39,36 @@ const sha = (t) => crypto.createHash('sha256').update(t).digest('hex');
 const round3 = (n) => Math.round(Number(n || 0) * 1000) / 1000;
 const str = (v, max = 200) => (v == null ? '' : String(v).trim().slice(0, max));
 const optStr = (v, max) => { const s = str(v, max); return s || null; };
-const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
+const brDate = (iso) => iso.split('-').reverse().join('/');
+const permLabels = (keys) => keys.map((k) => PERMISSIONS.find((p) => p.key === k)?.label || k).join(', ');
+const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
+const localDate = (offsetDays = 0) => new Date(Date.now() + offsetDays * 864e5).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+// Aceita "12,5", "1.250,75", "1.250" (mil duzentos e cinquenta, padrão brasileiro) e "12.5".
 function parseNumber(v) {
   if (typeof v === 'number') return v;
   if (typeof v !== 'string') return NaN;
   const s = v.trim().replace(/\s/g, '');
-  // aceita "1.234,5" (pt-BR) e "1234.5"
-  const normalized = s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s;
-  return normalized === '' ? NaN : Number(normalized);
+  if (s === '') return NaN;
+  let normalized;
+  if (s.includes(',')) normalized = s.replace(/\./g, '').replace(',', '.');
+  else if (/^-?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) normalized = s.replace(/\./g, ''); // "0.250" continua 0,25
+  else normalized = s;
+  return /^-?\d+(\.\d+)?$/.test(normalized) ? Number(normalized) : NaN;
 }
 
 function parseCookies(req) {
   const out = {};
   (req.headers.cookie || '').split(';').forEach((p) => {
     const i = p.indexOf('=');
-    if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim());
+    if (i > 0) {
+      try { out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); } catch { /* cookie inválido */ }
+    }
   });
   return out;
 }
@@ -65,6 +77,16 @@ function setSessionCookie(req, res, token, maxAgeSec) {
   const parts = [`${COOKIE}=${token}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${maxAgeSec}`];
   if (req.secure) parts.push('Secure');
   res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+async function audit(req, action, details) {
+  try {
+    await db.run('INSERT INTO audit_log (user_id, user_name, action, details, ip, created_at) VALUES (?, ?, ?, ?, ?, ?)', [
+      req.user?.id ?? null, req.user?.name ?? null, action, details ? str(details, 1000) : null, str(req.ip, 60), nowIso(),
+    ]);
+  } catch (e) {
+    console.error('Falha ao registrar atividade:', e.message);
+  }
 }
 
 // Proteção CSRF: toda requisição que altera dados precisa vir como JSON do próprio app.
@@ -79,22 +101,52 @@ app.use('/api', rateLimit({ windowMs: 60 * 1000, limit: 300, standardHeaders: 'd
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
+  skipSuccessfulRequests: true,
   message: { error: 'Muitas tentativas de login. Aguarde 15 minutos.' },
   standardHeaders: 'draft-7',
   legacyHeaders: false,
 });
 
-// ---------- autenticação ----------
+// ---------- autenticação e permissões ----------
+function parseRole(r) {
+  let permissions = [];
+  let categories = null;
+  try { permissions = cleanPermissions(JSON.parse(r.permissions)); } catch { /* vazio */ }
+  try {
+    const c = r.categories ? JSON.parse(r.categories) : null;
+    categories = Array.isArray(c) && c.length ? c.filter((x) => CATEGORIES.includes(x)) : null;
+  } catch { /* todas */ }
+  return { id: r.id, name: r.name, description: r.description, permissions, categories, system: !!r.is_system };
+}
+
 async function loadUser(req) {
   const token = parseCookies(req)[COOKIE];
   if (!token) return null;
   const s = await db.get('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?', [sha(token)]);
   if (!s || s.expires_at < nowIso()) return null;
   const u = await db.get(
-    'SELECT id, username, name, role, active, must_change_password FROM users WHERE id = ?',
+    `SELECT u.id, u.username, u.name, u.active, u.must_change_password, r.id AS rid, r.name AS rname,
+            r.description AS rdesc, r.permissions, r.categories, r.is_system
+       FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id = ?`,
     [s.user_id]
   );
-  return u && u.active ? u : null;
+  if (!u || !u.active) return null;
+  const role = u.rid ? parseRole({ id: u.rid, name: u.rname, description: u.rdesc, permissions: u.permissions, categories: u.categories, is_system: u.is_system })
+    : { id: null, name: 'Sem cargo', permissions: [], categories: null, system: false };
+  return {
+    id: u.id, username: u.username, name: u.name, mustChangePassword: !!u.must_change_password,
+    roleId: role.id, roleName: role.name, permissions: role.permissions, categories: role.categories,
+  };
+}
+
+const can = (user, perm) => user.permissions.includes(perm);
+const require_ = (...perms) => (req, res, next) => (perms.some((p) => can(req.user, p))
+  ? next()
+  : res.status(403).json({ error: 'Seu cargo não tem permissão para isso.' }));
+const catAllowed = (user, category) => !user.categories || user.categories.includes(category);
+function catClause(user, column = 'p.category') {
+  if (!user.categories) return { sql: '', params: [] };
+  return { sql: `${column} IN (${user.categories.map(() => '?').join(', ')})`, params: [...user.categories] };
 }
 
 const requireAuth = wrap(async (req, res, next) => {
@@ -102,19 +154,20 @@ const requireAuth = wrap(async (req, res, next) => {
   if (!user) return res.status(401).json({ error: 'Faça login para continuar.' });
   req.user = user;
   // Usuário com senha provisória só pode trocar a senha.
-  if (user.must_change_password && !['/me', '/me/password', '/logout'].includes(req.path)) {
+  if (user.mustChangePassword && !['/me', '/me/password', '/logout'].includes(req.path)) {
     return res.status(403).json({ error: 'Troque sua senha provisória para continuar.', mustChangePassword: true });
   }
   next();
 });
-const requireAdmin = (req, res, next) =>
-  req.user.role === 'admin' ? next() : res.status(403).json({ error: 'Apenas administradores.' });
 
 app.post('/api/login', loginLimiter, wrap(async (req, res) => {
   const username = str(req.body.username, 60).toLowerCase();
   const password = String(req.body.password || '');
   const u = await db.get('SELECT * FROM users WHERE username = ?', [username]);
-  if (!u || !u.active || !bcrypt.compareSync(password, u.password_hash)) {
+  // Compara mesmo quando o usuário não existe, para não revelar quais usuários existem pelo tempo de resposta.
+  const ok = bcrypt.compareSync(password, u ? u.password_hash : DUMMY_HASH);
+  if (!u || !ok || !u.active) {
+    await audit(req, 'login.falhou', `usuário "${username}"${u && !u.active ? ' (bloqueado)' : ''}`);
     throw new HttpError(401, 'Usuário ou senha incorretos.');
   }
   const token = crypto.randomBytes(32).toString('hex');
@@ -122,6 +175,8 @@ app.post('/api/login', loginLimiter, wrap(async (req, res) => {
   await db.run('DELETE FROM sessions WHERE expires_at < ?', [nowIso()]);
   await db.run('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)', [sha(token), u.id, expires]);
   setSessionCookie(req, res, token, SESSION_DAYS * 86400);
+  req.user = { id: u.id, name: u.name };
+  await audit(req, 'login', null);
   res.json({ ok: true });
 }));
 
@@ -135,14 +190,19 @@ app.post('/api/logout', wrap(async (req, res) => {
 }));
 
 app.get('/api/me', (req, res) => {
-  const { id, username, name, role, must_change_password } = req.user;
-  res.json({ id, username, name, role, mustChangePassword: !!must_change_password, categories: CATEGORIES, units: UNITS });
+  const u = req.user;
+  res.json({
+    id: u.id, username: u.username, name: u.name, roleName: u.roleName, permissions: u.permissions,
+    allowedCategories: u.categories, mustChangePassword: u.mustChangePassword,
+    categories: CATEGORIES.filter((c) => catAllowed(u, c)), units: UNITS, ai: assistant.enabled && can(u, 'ia.usar'),
+  });
 });
 
 app.post('/api/me/password', wrap(async (req, res) => {
   const current = String(req.body.current || '');
   const next = String(req.body.next || '');
   if (next.length < 8) throw new HttpError(400, 'A nova senha precisa ter pelo menos 8 caracteres.');
+  if (next.length > 72) throw new HttpError(400, 'A nova senha pode ter no máximo 72 caracteres.');
   const u = await db.get('SELECT password_hash FROM users WHERE id = ?', [req.user.id]);
   if (!bcrypt.compareSync(current, u.password_hash)) throw new HttpError(400, 'Senha atual incorreta.');
   if (bcrypt.compareSync(next, u.password_hash)) throw new HttpError(400, 'A nova senha precisa ser diferente da atual.');
@@ -150,6 +210,7 @@ app.post('/api/me/password', wrap(async (req, res) => {
   // Encerra as outras sessões deste usuário.
   const token = parseCookies(req)[COOKIE];
   await db.run('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?', [req.user.id, sha(token || '')]);
+  await audit(req, 'senha.trocada', null);
   res.json({ ok: true });
 }));
 
@@ -169,9 +230,14 @@ async function stockMap() {
   return m;
 }
 
-async function productsWithStock({ includeInactive = false } = {}) {
+async function productsWithStock(user, { includeInactive = false } = {}) {
+  const where = [];
+  const params = [];
+  if (!includeInactive) where.push('p.active = 1');
+  const c = catClause(user);
+  if (c.sql) { where.push(c.sql); params.push(...c.params); }
   const products = await db.all(
-    `SELECT * FROM products ${includeInactive ? '' : 'WHERE active = 1'} ORDER BY category, name`
+    `SELECT p.* FROM products p ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY p.category, p.name`, params
   );
   const sm = await stockMap();
   return products.map((p) => {
@@ -181,7 +247,7 @@ async function productsWithStock({ includeInactive = false } = {}) {
   });
 }
 
-function validateProduct(body) {
+function validateProduct(body, user) {
   const p = {
     name: str(body.name, 150),
     category: str(body.category, 40),
@@ -189,22 +255,23 @@ function validateProduct(body) {
     unit: str(body.unit, 20),
     active_ingredient: optStr(body.active_ingredient, 200),
     manufacturer: optStr(body.manufacturer, 150),
-    min_stock: body.min_stock === '' || body.min_stock == null ? 0 : parseNumber(body.min_stock),
+    min_stock: body.min_stock === '' || body.min_stock == null ? 0 : parseNumber(String(body.min_stock)),
     notes: optStr(body.notes, 2000),
   };
   if (!p.name) throw new HttpError(400, 'Informe o nome do produto.');
   if (!CATEGORIES.includes(p.category)) throw new HttpError(400, 'Categoria inválida.');
+  if (!catAllowed(user, p.category)) throw new HttpError(403, 'Seu cargo não tem acesso a essa categoria.');
   if (!UNITS.includes(p.unit)) throw new HttpError(400, 'Unidade inválida.');
   if (!Number.isFinite(p.min_stock) || p.min_stock < 0) throw new HttpError(400, 'Estoque mínimo inválido.');
   return p;
 }
 
-app.get('/api/products', wrap(async (req, res) => {
-  res.json(await productsWithStock({ includeInactive: req.query.all === '1' }));
+app.get('/api/products', require_('estoque.ver', 'mov.entrada', 'mov.saida', 'historico.ver', 'produtos.gerenciar'), wrap(async (req, res) => {
+  res.json(await productsWithStock(req.user, { includeInactive: req.query.all === '1' }));
 }));
 
-app.post('/api/products', wrap(async (req, res) => {
-  const p = validateProduct(req.body);
+app.post('/api/products', require_('produtos.gerenciar'), wrap(async (req, res) => {
+  const p = validateProduct(req.body, req.user);
   const dup = await db.get('SELECT id FROM products WHERE LOWER(name) = LOWER(?) AND active = 1', [p.name]);
   if (dup) throw new HttpError(409, 'Já existe um produto ativo com esse nome.');
   const r = await db.run(
@@ -212,37 +279,55 @@ app.post('/api/products', wrap(async (req, res) => {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
     [p.name, p.category, p.subtype, p.unit, p.active_ingredient, p.manufacturer, p.min_stock, p.notes, nowIso()]
   );
+  await audit(req, 'produto.criado', `${p.name} (${p.category}, ${p.unit})`);
   res.status(201).json({ id: r.lastInsertRowid });
 }));
 
-app.put('/api/products/:id', wrap(async (req, res) => {
+app.put('/api/products/:id', require_('produtos.gerenciar'), wrap(async (req, res) => {
   const id = Number(req.params.id);
   const existing = await db.get('SELECT * FROM products WHERE id = ?', [id]);
-  if (!existing) throw new HttpError(404, 'Produto não encontrado.');
-  const p = validateProduct(req.body);
+  if (!existing || !catAllowed(req.user, existing.category)) throw new HttpError(404, 'Produto não encontrado.');
+  const p = validateProduct(req.body, req.user);
+  const active = req.body.active === undefined ? existing.active : (req.body.active ? 1 : 0);
   if (p.unit !== existing.unit) {
     const used = await db.get('SELECT id FROM movements WHERE product_id = ? LIMIT 1', [id]);
     if (used) throw new HttpError(400, 'Não é possível mudar a unidade de um produto que já tem movimentações.');
   }
-  const active = req.body.active === undefined ? existing.active : (req.body.active ? 1 : 0);
+  if (active) {
+    const dup = await db.get('SELECT id FROM products WHERE LOWER(name) = LOWER(?) AND active = 1 AND id <> ?', [p.name, id]);
+    if (dup) throw new HttpError(409, 'Já existe outro produto ativo com esse nome.');
+  }
   await db.run(
     `UPDATE products SET name = ?, category = ?, subtype = ?, unit = ?, active_ingredient = ?, manufacturer = ?,
             min_stock = ?, notes = ?, active = ? WHERE id = ?`,
     [p.name, p.category, p.subtype, p.unit, p.active_ingredient, p.manufacturer, p.min_stock, p.notes, active, id]
   );
+  const changes = [];
+  if (existing.name !== p.name) changes.push(`nome "${existing.name}" → "${p.name}"`);
+  if (Number(existing.min_stock) !== p.min_stock) changes.push(`mínimo ${Number(existing.min_stock)} → ${p.min_stock}`);
+  if (!!existing.active !== !!active) changes.push(active ? 'reativado' : 'desativado');
+  await audit(req, 'produto.editado', `${p.name}${changes.length ? `: ${changes.join(', ')}` : ''}`);
   res.json({ ok: true });
 }));
 
 // ---------- movimentações ----------
-function movementFilters(q) {
+function movementFilters(q, user) {
   const where = [];
   const params = [];
   if (q.product_id) { where.push('m.product_id = ?'); params.push(Number(q.product_id)); }
   if (q.type === 'entrada' || q.type === 'saida') { where.push('m.type = ?'); params.push(q.type); }
   if (q.category && CATEGORIES.includes(q.category)) { where.push('p.category = ?'); params.push(q.category); }
-  if (q.from && isDate(q.from)) { where.push('m.date >= ?'); params.push(q.from); }
-  if (q.to && isDate(q.to)) { where.push('m.date <= ?'); params.push(q.to); }
+  if (isDate(q.from)) { where.push('m.date >= ?'); params.push(q.from); }
+  if (isDate(q.to)) { where.push('m.date <= ?'); params.push(q.to); }
+  if (q.product_name) { where.push('LOWER(p.name) LIKE ?'); params.push(`%${String(q.product_name).toLowerCase()}%`); }
+  if (q.text) {
+    where.push('(LOWER(m.field) LIKE ? OR LOWER(m.counterpart) LIKE ? OR LOWER(m.invoice) LIKE ? OR LOWER(m.lot) LIKE ? OR LOWER(m.notes) LIKE ?)');
+    const t = `%${String(q.text).toLowerCase()}%`;
+    params.push(t, t, t, t, t);
+  }
   if (q.canceled !== '1') where.push('m.canceled = 0');
+  const c = catClause(user);
+  if (c.sql) { where.push(c.sql); params.push(...c.params); }
   return { sql: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
 }
 
@@ -250,60 +335,82 @@ const MOVEMENT_SELECT = `
   SELECT m.*, p.name AS product_name, p.unit, p.category, u.name AS user_name, c.name AS canceled_by_name
     FROM movements m
     JOIN products p ON p.id = m.product_id
-    JOIN users u ON u.id = m.user_id
+    LEFT JOIN users u ON u.id = m.user_id
     LEFT JOIN users c ON c.id = m.canceled_by`;
 
-app.get('/api/movements', wrap(async (req, res) => {
-  const f = movementFilters(req.query);
+function shapeMovement(r, user) {
+  const out = { ...r, canceled: !!r.canceled, quantity: Number(r.quantity) };
+  if (!can(user, 'valores.ver')) delete out.unit_price;
+  else out.unit_price = r.unit_price == null ? null : Number(r.unit_price);
+  return out;
+}
+
+app.get('/api/movements', require_('historico.ver'), wrap(async (req, res) => {
+  const f = movementFilters(req.query, req.user);
   const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 2000);
   const rows = await db.all(`${MOVEMENT_SELECT} ${f.sql} ORDER BY m.date DESC, m.id DESC LIMIT ${limit}`, f.params);
-  res.json(rows.map((r) => ({ ...r, canceled: !!r.canceled })));
+  res.json(rows.map((r) => shapeMovement(r, req.user)));
 }));
 
-app.get('/api/movements.csv', wrap(async (req, res) => {
-  const f = movementFilters(req.query);
+app.get('/api/movements.csv', require_('historico.exportar'), wrap(async (req, res) => {
+  const f = movementFilters(req.query, req.user);
   const rows = await db.all(`${MOVEMENT_SELECT} ${f.sql} ORDER BY m.date DESC, m.id DESC`, f.params);
+  const showValues = can(req.user, 'valores.ver');
   const cell = (v) => {
     let s = v == null ? '' : String(v);
-    if (/^[=+\-@]/.test(s)) s = `'${s}`; // evita fórmulas ao abrir no Excel
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // evita fórmulas ao abrir no Excel
     return `"${s.replace(/"/g, '""')}"`;
   };
-  const num = (v) => (v == null ? '' : String(v).replace('.', ','));
-  const header = ['ID', 'Data', 'Tipo', 'Produto', 'Categoria', 'Quantidade', 'Unidade', 'Valor unitário', 'Fornecedor/Destino', 'Talhão', 'Lote', 'Nota fiscal', 'Observações', 'Registrado por', 'Cancelada', 'Motivo cancelamento'];
+  const num = (v) => (v == null ? '' : String(Number(v)).replace('.', ','));
+  const header = ['ID', 'Data', 'Tipo', 'Produto', 'Categoria', 'Quantidade', 'Unidade', ...(showValues ? ['Valor unitário', 'Valor total'] : []),
+    'Fornecedor/Destino', 'Talhão', 'Lote', 'Nota fiscal', 'Observações', 'Registrado por', 'Cancelada', 'Motivo cancelamento'];
   const lines = rows.map((r) => [
-    r.id, r.date, r.type === 'entrada' ? 'Entrada' : 'Saída', cell(r.product_name), r.category, num(r.quantity), r.unit,
-    num(r.unit_price), cell(r.counterpart), cell(r.field), cell(r.lot), cell(r.invoice), cell(r.notes), cell(r.user_name),
+    r.id, r.date, r.type === 'entrada' ? 'Entrada' : 'Saída', cell(r.product_name), cell(r.category), num(r.quantity), r.unit,
+    ...(showValues ? [num(r.unit_price), r.unit_price == null ? '' : num(Math.round(r.unit_price * r.quantity * 100) / 100)] : []),
+    cell(r.counterpart), cell(r.field), cell(r.lot), cell(r.invoice), cell(r.notes), cell(r.user_name),
     r.canceled ? 'Sim' : 'Não', cell(r.cancel_reason),
   ].join(';'));
+  await audit(req, 'historico.exportado', `${rows.length} linhas`);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="movimentacoes-leiria-${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.setHeader('Content-Disposition', `attachment; filename="movimentacoes-leiria-${localDate()}.csv"`);
   res.send(`﻿${header.join(';')}\n${lines.join('\n')}\n`);
 }));
+
+// No MySQL, leituras com FOR UPDATE travam as linhas e sempre veem a versão mais recente
+// (leituras comuns usariam a "foto" do início da transação). No SQLite tudo já é serializado.
+const lockSuffix = () => (db.kind() === 'mysql' ? ' FOR UPDATE' : '');
+async function lockedStock(tx, productId) {
+  const s = await tx.get(
+    `SELECT COALESCE(SUM(CASE WHEN type = 'entrada' THEN quantity ELSE -quantity END), 0) AS stock
+       FROM movements WHERE product_id = ? AND canceled = 0${lockSuffix()}`,
+    [productId]
+  );
+  return round3(s.stock);
+}
 
 app.post('/api/movements', wrap(async (req, res) => {
   const b = req.body;
   const type = b.type === 'entrada' || b.type === 'saida' ? b.type : null;
-  const productId = Number(b.product_id);
-  const quantity = parseNumber(b.quantity);
-  const unitPrice = b.unit_price === '' || b.unit_price == null ? null : parseNumber(b.unit_price);
-  const date = str(b.date, 10);
   if (!type) throw new HttpError(400, 'Escolha entrada ou saída.');
+  if (!can(req.user, type === 'entrada' ? 'mov.entrada' : 'mov.saida')) {
+    throw new HttpError(403, `Seu cargo não pode registrar ${type === 'entrada' ? 'entradas' : 'saídas'}.`);
+  }
+  const productId = Number(b.product_id);
+  const quantity = parseNumber(String(b.quantity ?? ''));
+  const unitPrice = !can(req.user, 'valores.ver') || b.unit_price === '' || b.unit_price == null ? null : parseNumber(String(b.unit_price));
+  const date = str(b.date, 10);
   if (!productId) throw new HttpError(400, 'Escolha o produto.');
-  if (!Number.isFinite(quantity) || quantity <= 0) throw new HttpError(400, 'Quantidade precisa ser maior que zero.');
+  if (!Number.isFinite(quantity) || quantity <= 0) throw new HttpError(400, 'Quantidade precisa ser um número maior que zero.');
+  if (quantity > 1e9) throw new HttpError(400, 'Quantidade grande demais. Confira o valor.');
   if (unitPrice !== null && (!Number.isFinite(unitPrice) || unitPrice < 0)) throw new HttpError(400, 'Valor unitário inválido.');
   if (!isDate(date)) throw new HttpError(400, 'Data inválida.');
+  if (date > localDate()) throw new HttpError(400, 'A data não pode ser no futuro.');
 
-  const id = await db.transaction(async (tx) => {
-    const lock = db.kind() === 'mysql' ? ' FOR UPDATE' : '';
-    const product = await tx.get(`SELECT id, name, unit, active FROM products WHERE id = ?${lock}`, [productId]);
-    if (!product || !product.active) throw new HttpError(400, 'Produto não encontrado ou inativo.');
+  const result = await db.transaction(async (tx) => {
+    const product = await tx.get(`SELECT id, name, unit, category, active FROM products WHERE id = ?${lockSuffix()}`, [productId]);
+    if (!product || !product.active || !catAllowed(req.user, product.category)) throw new HttpError(400, 'Produto não encontrado ou inativo.');
     if (type === 'saida') {
-      const s = await tx.get(
-        `SELECT COALESCE(SUM(CASE WHEN type = 'entrada' THEN quantity ELSE -quantity END), 0) AS stock
-           FROM movements WHERE product_id = ? AND canceled = 0`,
-        [productId]
-      );
-      const stock = round3(s.stock);
+      const stock = await lockedStock(tx, productId);
       if (quantity > stock + 1e-9) {
         throw new HttpError(400, `Estoque insuficiente de ${product.name}: há ${stock.toLocaleString('pt-BR')} ${product.unit}.`);
       }
@@ -311,76 +418,88 @@ app.post('/api/movements', wrap(async (req, res) => {
     const r = await tx.run(
       `INSERT INTO movements (product_id, type, quantity, unit_price, date, counterpart, field, lot, invoice, notes, user_id, canceled, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-      [productId, type, round3(quantity), unitPrice, date, optStr(b.counterpart, 150), optStr(b.field, 100),
+      [productId, type, round3(quantity), unitPrice, date, optStr(b.counterpart, 150), type === 'saida' ? optStr(b.field, 100) : null,
         optStr(b.lot, 80), optStr(b.invoice, 80), optStr(b.notes, 2000), req.user.id, nowIso()]
     );
-    return r.lastInsertRowid;
+    return { id: r.lastInsertRowid, product };
   });
-  res.status(201).json({ id });
+  await audit(req, type === 'entrada' ? 'entrada.registrada' : 'saida.registrada',
+    `#${result.id} ${round3(quantity).toLocaleString('pt-BR')} ${result.product.unit} de ${result.product.name} em ${brDate(date)}`);
+  res.status(201).json({ id: result.id });
 }));
 
-// Movimentações nunca são apagadas: o administrador pode cancelar (estornar), e o registro fica no histórico.
-app.post('/api/movements/:id/cancel', requireAdmin, wrap(async (req, res) => {
+// Movimentações nunca são apagadas: quem tem permissão cancela (estorna) e o registro fica no histórico.
+app.post('/api/movements/:id/cancel', require_('mov.cancelar'), wrap(async (req, res) => {
   const id = Number(req.params.id);
   const reason = str(req.body.reason, 500);
   if (!reason) throw new HttpError(400, 'Informe o motivo do cancelamento.');
-  await db.transaction(async (tx) => {
-    const m = await tx.get('SELECT * FROM movements WHERE id = ?', [id]);
-    if (!m) throw new HttpError(404, 'Movimentação não encontrada.');
-    if (m.canceled) throw new HttpError(400, 'Esta movimentação já foi cancelada.');
-    if (m.type === 'entrada') {
-      const s = await tx.get(
-        `SELECT COALESCE(SUM(CASE WHEN type = 'entrada' THEN quantity ELSE -quantity END), 0) AS stock
-           FROM movements WHERE product_id = ? AND canceled = 0`,
-        [m.product_id]
-      );
-      if (round3(s.stock) - Number(m.quantity) < -1e-9) {
+  const m = await db.transaction(async (tx) => {
+    // Trava primeiro o produto (mesma ordem do registro de movimentações, para não haver impasse)
+    // e só depois lê a movimentação e o saldo com leituras travadas, que enxergam o dado mais recente.
+    // O produto de uma movimentação nunca muda, então esta primeira leitura pode ser simples.
+    const head = await tx.get('SELECT product_id FROM movements WHERE id = ?', [id]);
+    if (!head) throw new HttpError(404, 'Movimentação não encontrada.');
+    await tx.get(`SELECT id FROM products WHERE id = ?${lockSuffix()}`, [head.product_id]);
+    const mov = await tx.get(`SELECT m.*, p.name AS product_name, p.unit, p.category FROM movements m JOIN products p ON p.id = m.product_id WHERE m.id = ?${lockSuffix()}`, [id]);
+    if (!mov || !catAllowed(req.user, mov.category)) throw new HttpError(404, 'Movimentação não encontrada.');
+    if (mov.canceled) throw new HttpError(400, 'Esta movimentação já foi cancelada.');
+    if (mov.type === 'entrada') {
+      const stock = await lockedStock(tx, mov.product_id);
+      if (stock - Number(mov.quantity) < -1e-9) {
         throw new HttpError(400, 'Cancelar esta entrada deixaria o estoque negativo. Cancele antes as saídas que dependem dela.');
       }
     }
     await tx.run('UPDATE movements SET canceled = 1, canceled_by = ?, canceled_at = ?, cancel_reason = ? WHERE id = ?',
       [req.user.id, nowIso(), reason, id]);
+    return mov;
   });
+  await audit(req, 'movimentacao.cancelada',
+    `#${id} ${m.type === 'entrada' ? 'entrada' : 'saída'} de ${Number(m.quantity).toLocaleString('pt-BR')} ${m.unit} de ${m.product_name} (${brDate(m.date)}). Motivo: ${reason}`);
   res.json({ ok: true });
 }));
 
 // ---------- dashboard ----------
-app.get('/api/dashboard', wrap(async (req, res) => {
-  const products = await productsWithStock();
-  const today = new Date();
+const grainOrder = (p) => ({ soja: 0, milho: 1 }[p.name.toLowerCase()] ?? 2);
+
+async function dashboardData(user) {
+  const products = await productsWithStock(user);
+  const [yy, mm] = localDate().split('-').map(Number); // mês atual no horário de Brasília
   const monthKeys = [];
   for (let i = 5; i >= 0; i--) {
-    const d = new Date(today.getFullYear(), today.getMonth() - i, 1);
-    monthKeys.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+    const d = new Date(Date.UTC(yy, mm - 1 - i, 1));
+    monthKeys.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
   }
-  const from = `${monthKeys[0]}-01`;
-  const grainRows = await db.all(
-    `SELECT p.name, m.type, m.date, m.quantity FROM movements m JOIN products p ON p.id = m.product_id
-      WHERE m.canceled = 0 AND p.category = 'Grão' AND p.unit = 'sc' AND m.date >= ?`,
-    [from]
-  );
-  const grainOrder = (p) => ({ soja: 0, milho: 1 }[p.name.toLowerCase()] ?? 2);
-  const grainNames = products.filter((p) => p.category === 'Grão' && p.unit === 'sc')
-    .sort((a, b) => grainOrder(a) - grainOrder(b)).map((p) => p.name);
-  const series = grainNames.map((name) => ({
-    name,
-    months: monthKeys.map((k) => {
-      const rows = grainRows.filter((r) => r.name === name && r.date.startsWith(k));
-      const sum = (t) => round3(rows.filter((r) => r.type === t).reduce((a, r) => a + Number(r.quantity), 0));
-      return { month: k, entradas: sum('entrada'), saidas: sum('saida') };
-    }),
-  }));
-
-  const d30 = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+  const grainsSc = products.filter((p) => p.category === 'Grão' && p.unit === 'sc').sort((a, b) => grainOrder(a) - grainOrder(b));
+  let series = [];
+  if (grainsSc.length) {
+    const ids = grainsSc.map((p) => p.id);
+    const rows = await db.all(
+      `SELECT product_id, type, date, quantity FROM movements
+        WHERE canceled = 0 AND date >= ? AND product_id IN (${ids.map(() => '?').join(', ')})`,
+      [`${monthKeys[0]}-01`, ...ids]
+    );
+    series = grainsSc.map((g) => ({
+      name: g.name,
+      months: monthKeys.map((k) => {
+        const mine = rows.filter((r) => Number(r.product_id) === Number(g.id) && r.date.startsWith(k));
+        const sum = (t) => round3(mine.filter((r) => r.type === t).reduce((a, r) => a + Number(r.quantity), 0));
+        return { month: k, entradas: sum('entrada'), saidas: sum('saida') };
+      }),
+    }));
+  }
+  const c = catClause(user);
   const last30 = await db.get(
-    `SELECT SUM(CASE WHEN type = 'entrada' THEN 1 ELSE 0 END) AS entradas,
-            SUM(CASE WHEN type = 'saida' THEN 1 ELSE 0 END) AS saidas
-       FROM movements WHERE canceled = 0 AND date >= ?`,
-    [d30]
+    `SELECT SUM(CASE WHEN m.type = 'entrada' THEN 1 ELSE 0 END) AS entradas,
+            SUM(CASE WHEN m.type = 'saida' THEN 1 ELSE 0 END) AS saidas
+       FROM movements m JOIN products p ON p.id = m.product_id
+      WHERE m.canceled = 0 AND m.date >= ?${c.sql ? ` AND ${c.sql}` : ''}`,
+    [localDate(-30), ...c.params]
   );
-  const recent = await db.all(`${MOVEMENT_SELECT} WHERE m.canceled = 0 ORDER BY m.date DESC, m.id DESC LIMIT 8`);
-
-  res.json({
+  const recent = can(user, 'historico.ver')
+    ? (await db.all(`${MOVEMENT_SELECT} WHERE m.canceled = 0${c.sql ? ` AND ${c.sql}` : ''} ORDER BY m.date DESC, m.id DESC LIMIT 8`, c.params))
+      .map((r) => shapeMovement(r, user))
+    : [];
+  return {
     products,
     grains: products.filter((p) => p.category === 'Grão').sort((a, b) => grainOrder(a) - grainOrder(b)),
     lowStock: products.filter((p) => p.low),
@@ -392,59 +511,277 @@ app.get('/api/dashboard', wrap(async (req, res) => {
     },
     series,
     recent,
-  });
+  };
+}
+
+app.get('/api/dashboard', require_('painel.ver'), wrap(async (req, res) => {
+  res.json(await dashboardData(req.user));
 }));
 
-// ---------- usuários (admin) ----------
-app.get('/api/users', requireAdmin, wrap(async (req, res) => {
-  const rows = await db.all('SELECT id, username, name, role, active, must_change_password, created_at FROM users ORDER BY name');
-  res.json(rows.map((r) => ({ ...r, active: !!r.active, must_change_password: !!r.must_change_password })));
-}));
+// ---------- assistente de IA ----------
+const PUBLIC_PRODUCT_FIELDS = ['name', 'category', 'subtype', 'unit', 'active_ingredient', 'manufacturer', 'min_stock', 'stock', 'entradas', 'saidas', 'lastDate', 'low'];
 
-app.post('/api/users', requireAdmin, wrap(async (req, res) => {
-  const username = str(req.body.username, 60).toLowerCase();
-  const name = str(req.body.name, 120);
-  const role = req.body.role === 'admin' ? 'admin' : 'operador';
-  const password = String(req.body.password || '');
-  if (!/^[a-z0-9._-]{3,60}$/.test(username)) throw new HttpError(400, 'Usuário deve ter 3+ caracteres (letras minúsculas, números, ponto, hífen).');
-  if (!name) throw new HttpError(400, 'Informe o nome.');
-  if (password.length < 8) throw new HttpError(400, 'A senha provisória precisa ter pelo menos 8 caracteres.');
-  if (await db.get('SELECT id FROM users WHERE username = ?', [username])) throw new HttpError(409, 'Esse usuário já existe.');
-  const r = await db.run(
-    'INSERT INTO users (username, name, password_hash, role, active, must_change_password, created_at) VALUES (?, ?, ?, ?, 1, 1, ?)',
-    [username, name, bcrypt.hashSync(password, 10), role, nowIso()]
-  );
-  res.status(201).json({ id: r.lastInsertRowid });
-}));
-
-app.put('/api/users/:id', requireAdmin, wrap(async (req, res) => {
-  const id = Number(req.params.id);
-  const u = await db.get('SELECT * FROM users WHERE id = ?', [id]);
-  if (!u) throw new HttpError(404, 'Usuário não encontrado.');
-  const name = req.body.name !== undefined ? str(req.body.name, 120) : u.name;
-  const role = req.body.role !== undefined ? (req.body.role === 'admin' ? 'admin' : 'operador') : u.role;
-  const active = req.body.active !== undefined ? (req.body.active ? 1 : 0) : u.active;
-  if (!name) throw new HttpError(400, 'Informe o nome.');
-  if (id === req.user.id && (role !== 'admin' || !active)) throw new HttpError(400, 'Você não pode remover seu próprio acesso de administrador.');
-  await db.run('UPDATE users SET name = ?, role = ?, active = ? WHERE id = ?', [name, role, active, id]);
-  if (req.body.password) {
-    const pwd = String(req.body.password);
-    if (pwd.length < 8) throw new HttpError(400, 'A senha provisória precisa ter pelo menos 8 caracteres.');
-    await db.run('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?', [bcrypt.hashSync(pwd, 10), id]);
+async function runAiTool(name, input, user) {
+  if (name === 'consultar_estoque') {
+    let list = await productsWithStock(user);
+    if (input.categoria) list = list.filter((p) => p.category === input.categoria);
+    if (input.apenas_estoque_baixo) list = list.filter((p) => p.low);
+    if (input.busca) {
+      const q = input.busca.toLowerCase();
+      list = list.filter((p) => [p.name, p.subtype, p.active_ingredient, p.manufacturer].some((v) => (v || '').toLowerCase().includes(q)));
+    }
+    return {
+      total_produtos: list.length,
+      produtos: list.slice(0, 80).map((p) => Object.fromEntries(PUBLIC_PRODUCT_FIELDS.map((k) => [k === 'lastDate' ? 'ultima_movimentacao' : k, p[k]]))),
+    };
   }
-  if (!active || req.body.password) await db.run('DELETE FROM sessions WHERE user_id = ?', [id]);
+  if (name === 'consultar_movimentacoes') {
+    const f = movementFilters({
+      product_name: input.produto, type: input.tipo, category: input.categoria, from: input.de, to: input.ate, text: input.texto,
+    }, user);
+    // Totais calculados no banco sobre TODAS as movimentações do filtro; a lista traz só as mais recentes.
+    const agg = await db.all(
+      `SELECT p.name AS product_name, p.unit,
+              SUM(CASE WHEN m.type = 'entrada' THEN m.quantity ELSE 0 END) AS entradas,
+              SUM(CASE WHEN m.type = 'saida' THEN m.quantity ELSE 0 END) AS saidas,
+              COUNT(*) AS n
+         FROM movements m JOIN products p ON p.id = m.product_id ${f.sql}
+        GROUP BY p.id, p.name, p.unit ORDER BY p.name`,
+      f.params
+    );
+    const totals = {};
+    let total = 0;
+    for (const a of agg) {
+      totals[a.product_name] = { unidade: a.unit, entradas: round3(a.entradas), saidas: round3(a.saidas), lancamentos: Number(a.n) };
+      total += Number(a.n);
+    }
+    const limit = Math.min(Math.max(input.limite || 30, 1), 100);
+    const rows = (await db.all(`${MOVEMENT_SELECT} ${f.sql} ORDER BY m.date DESC, m.id DESC LIMIT ${limit}`, f.params)).map((r) => shapeMovement(r, user));
+    return {
+      total_lancamentos: total,
+      totais_por_produto: totals,
+      lancamentos: rows.slice(0, limit).map((r) => ({
+        data: r.date, tipo: r.type, produto: r.product_name, quantidade: r.quantity, unidade: r.unit,
+        ...(r.unit_price !== undefined ? { valor_unitario: r.unit_price } : {}),
+        origem_destino: r.counterpart, talhao: r.field, nota_fiscal: r.invoice, lote: r.lot, obs: r.notes, registrado_por: r.user_name,
+      })),
+      mostrando: Math.min(limit, rows.length),
+    };
+  }
+  if (name === 'resumo_geral') {
+    const d = await dashboardData(user);
+    return {
+      graos: d.grains.map((g) => ({ nome: g.name, saldo: g.stock, unidade: g.unit })),
+      produtos_cadastrados: d.counts.products,
+      defensivos_cadastrados: d.counts.defensivos,
+      estoque_baixo: d.lowStock.map((p) => ({ nome: p.name, saldo: p.stock, minimo: p.min_stock, unidade: p.unit })),
+      ultimos_30_dias: { entradas: d.counts.entradas30, saidas: d.counts.saidas30 },
+    };
+  }
+  throw new Error('Ferramenta desconhecida.');
+}
+
+let assistant = ai.createAssistant({ client: ai.defaultClient(), runTool: runAiTool, webSearch: process.env.AI_WEB_SEARCH !== '0' });
+// Usado pelos testes para trocar o cliente da IA por um simulado.
+function setAssistantClient(client, opts = {}) {
+  assistant = ai.createAssistant({ client, runTool: runAiTool, ...opts });
+}
+
+const aiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 15,
+  keyGenerator: (req) => `u${req.user.id}`,
+  message: { error: 'Muitas perguntas seguidas. Aguarde um minuto.' },
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+});
+
+app.post('/api/ai/chat', require_('ia.usar'), aiLimiter, wrap(async (req, res) => {
+  if (!assistant.enabled) throw new HttpError(503, 'O assistente de IA ainda não foi configurado (falta a chave ANTHROPIC_API_KEY no servidor).');
+  const raw = Array.isArray(req.body.messages) ? req.body.messages.slice(-12) : [];
+  const history = raw
+    .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .map((m) => ({ role: m.role, content: m.content.slice(0, m.role === 'user' ? 2000 : 6000) }));
+  while (history.length && history[0].role !== 'user') history.shift();
+  if (!history.length || history[history.length - 1].role !== 'user') throw new HttpError(400, 'Envie uma pergunta.');
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  const controller = new AbortController();
+  res.on('close', () => { if (!res.writableFinished) controller.abort(); });
+  const send = (obj) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(obj)}\n\n`); };
+
+  try {
+    await assistant.chat({ user: req.user, history, send, signal: controller.signal });
+    send({ type: 'done' });
+  } catch (e) {
+    if (controller.signal.aborted) return;
+    let msg = 'O assistente não conseguiu responder agora. Tente de novo em instantes.';
+    if (e instanceof ai.Anthropic.AuthenticationError) msg = 'A chave da IA (ANTHROPIC_API_KEY) é inválida. Avise o administrador.';
+    else if (e instanceof ai.Anthropic.RateLimitError) msg = 'A IA está com muitas solicitações agora. Tente de novo em um minuto.';
+    else console.error('Erro na IA:', e);
+    send({ type: 'error', message: msg });
+  }
+  res.end();
+  audit(req, 'ia.pergunta', history[history.length - 1].content.slice(0, 300));
+}));
+
+// ---------- administração: cargos ----------
+app.get('/api/permissions', require_('usuarios.gerenciar'), (req, res) => res.json({ permissions: PERMISSIONS, categories: CATEGORIES }));
+
+app.get('/api/roles', require_('usuarios.gerenciar'), wrap(async (req, res) => {
+  const roles = (await db.all('SELECT * FROM roles ORDER BY is_system DESC, name')).map(parseRole);
+  const counts = await db.all('SELECT role_id, COUNT(*) AS n FROM users GROUP BY role_id');
+  res.json(roles.map((r) => ({ ...r, users: Number(counts.find((c) => Number(c.role_id) === r.id)?.n || 0) })));
+}));
+
+function validateRole(body) {
+  const name = str(body.name, 60);
+  if (!name) throw new HttpError(400, 'Informe o nome do cargo.');
+  const permissions = cleanPermissions(body.permissions);
+  if (!permissions.length) throw new HttpError(400, 'Escolha pelo menos uma permissão.');
+  let categories = Array.isArray(body.categories) ? [...new Set(body.categories.filter((c) => CATEGORIES.includes(c)))] : [];
+  if (categories.length === CATEGORIES.length) categories = [];
+  return { name, description: optStr(body.description, 300), permissions, categories: categories.length ? categories : null };
+}
+
+async function assertAnotherAdminRemains(exceptUserId, roleOverride) {
+  // Garante que sempre sobra pelo menos um usuário ativo capaz de gerenciar usuários.
+  const users = await db.all('SELECT u.id, r.id AS rid, r.permissions FROM users u JOIN roles r ON r.id = u.role_id WHERE u.active = 1');
+  const ok = users.some((u) => {
+    if (u.id === exceptUserId) return false;
+    const perms = roleOverride && roleOverride.id === u.rid ? roleOverride.permissions : cleanPermissions(JSON.parse(u.permissions));
+    return perms.includes('usuarios.gerenciar');
+  });
+  if (!ok) throw new HttpError(400, 'Precisa sobrar pelo menos um usuário ativo que gerencie usuários.');
+}
+
+app.post('/api/roles', require_('usuarios.gerenciar'), wrap(async (req, res) => {
+  const r = validateRole(req.body);
+  if (await db.get('SELECT id FROM roles WHERE LOWER(name) = LOWER(?)', [r.name])) throw new HttpError(409, 'Já existe um cargo com esse nome.');
+  const ins = await db.run('INSERT INTO roles (name, description, permissions, categories, is_system, created_at) VALUES (?, ?, ?, ?, 0, ?)',
+    [r.name, r.description, JSON.stringify(r.permissions), r.categories ? JSON.stringify(r.categories) : null, nowIso()]);
+  await audit(req, 'cargo.criado', `${r.name} — ${permLabels(r.permissions)}${r.categories ? ` | só categorias: ${r.categories.join(', ')}` : ''}`);
+  res.status(201).json({ id: ins.lastInsertRowid });
+}));
+
+app.put('/api/roles/:id', require_('usuarios.gerenciar'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const existing = await db.get('SELECT * FROM roles WHERE id = ?', [id]);
+  if (!existing) throw new HttpError(404, 'Cargo não encontrado.');
+  if (existing.is_system) throw new HttpError(400, 'O cargo Administrador não pode ser alterado.');
+  const r = validateRole(req.body);
+  if (await db.get('SELECT id FROM roles WHERE LOWER(name) = LOWER(?) AND id <> ?', [r.name, id])) throw new HttpError(409, 'Já existe um cargo com esse nome.');
+  if (!r.permissions.includes('usuarios.gerenciar')) await assertAnotherAdminRemains(null, { id, permissions: r.permissions });
+  await db.run('UPDATE roles SET name = ?, description = ?, permissions = ?, categories = ? WHERE id = ?',
+    [r.name, r.description, JSON.stringify(r.permissions), r.categories ? JSON.stringify(r.categories) : null, id]);
+  await audit(req, 'cargo.editado', `${r.name} — ${permLabels(r.permissions)}${r.categories ? ` | só categorias: ${r.categories.join(', ')}` : ''}`);
   res.json({ ok: true });
 }));
 
-// ---------- backup (admin) ----------
-app.get('/api/backup', requireAdmin, wrap(async (req, res) => {
+app.delete('/api/roles/:id', require_('usuarios.gerenciar'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const existing = await db.get('SELECT * FROM roles WHERE id = ?', [id]);
+  if (!existing) throw new HttpError(404, 'Cargo não encontrado.');
+  if (existing.is_system) throw new HttpError(400, 'O cargo Administrador não pode ser excluído.');
+  const inUse = await db.get('SELECT COUNT(*) AS n FROM users WHERE role_id = ?', [id]);
+  if (Number(inUse.n)) throw new HttpError(400, `Há ${inUse.n} usuário(s) com esse cargo. Mude o cargo deles antes de excluir.`);
+  await db.run('DELETE FROM roles WHERE id = ?', [id]);
+  await audit(req, 'cargo.excluido', existing.name);
+  res.json({ ok: true });
+}));
+
+// ---------- administração: usuários ----------
+app.get('/api/users', require_('usuarios.gerenciar'), wrap(async (req, res) => {
+  const rows = await db.all(
+    `SELECT u.id, u.username, u.name, u.role_id, r.name AS role_name, u.active, u.must_change_password, u.created_at
+       FROM users u LEFT JOIN roles r ON r.id = u.role_id ORDER BY u.name`
+  );
+  const last = await db.all("SELECT user_id, MAX(created_at) AS at FROM audit_log WHERE action = 'login' GROUP BY user_id");
+  res.json(rows.map((r) => ({
+    ...r, active: !!r.active, must_change_password: !!r.must_change_password,
+    last_login: last.find((l) => Number(l.user_id) === r.id)?.at || null,
+  })));
+}));
+
+async function roleById(id) {
+  const r = await db.get('SELECT * FROM roles WHERE id = ?', [Number(id)]);
+  if (!r) throw new HttpError(400, 'Escolha um cargo válido.');
+  return parseRole(r);
+}
+
+app.post('/api/users', require_('usuarios.gerenciar'), wrap(async (req, res) => {
+  const username = str(req.body.username, 60).toLowerCase();
+  const name = str(req.body.name, 120);
+  const password = String(req.body.password || '');
+  if (!/^[a-z0-9._-]{3,60}$/.test(username)) throw new HttpError(400, 'Usuário deve ter 3+ caracteres (letras minúsculas, números, ponto, hífen).');
+  if (!name) throw new HttpError(400, 'Informe o nome.');
+  if (password.length < 8 || password.length > 72) throw new HttpError(400, 'A senha provisória precisa ter de 8 a 72 caracteres.');
+  const role = await roleById(req.body.role_id);
+  if (await db.get('SELECT id FROM users WHERE username = ?', [username])) throw new HttpError(409, 'Esse usuário já existe.');
+  const r = await db.run(
+    'INSERT INTO users (username, name, password_hash, role, role_id, active, must_change_password, created_at) VALUES (?, ?, ?, ?, ?, 1, 1, ?)',
+    [username, name, bcrypt.hashSync(password, 10), 'cargo', role.id, nowIso()]
+  );
+  await audit(req, 'usuario.criado', `${name} (${username}) — cargo ${role.name}`);
+  res.status(201).json({ id: r.lastInsertRowid });
+}));
+
+app.put('/api/users/:id', require_('usuarios.gerenciar'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const u = await db.get('SELECT u.*, r.name AS role_name FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id = ?', [id]);
+  if (!u) throw new HttpError(404, 'Usuário não encontrado.');
+  const name = req.body.name !== undefined ? str(req.body.name, 120) : u.name;
+  const role = req.body.role_id !== undefined ? await roleById(req.body.role_id) : null;
+  const roleId = role ? role.id : u.role_id;
+  const active = req.body.active !== undefined ? (req.body.active ? 1 : 0) : u.active;
+  if (!name) throw new HttpError(400, 'Informe o nome.');
+  const losesAdmin = !active || (role && !role.permissions.includes('usuarios.gerenciar'));
+  if (losesAdmin) await assertAnotherAdminRemains(id);
+  let pwdHash = null;
+  if (req.body.password) {
+    const pwd = String(req.body.password);
+    if (pwd.length < 8 || pwd.length > 72) throw new HttpError(400, 'A senha provisória precisa ter de 8 a 72 caracteres.');
+    pwdHash = bcrypt.hashSync(pwd, 10);
+  }
+  await db.run('UPDATE users SET name = ?, role_id = ?, active = ? WHERE id = ?', [name, roleId, active, id]);
+  if (pwdHash) await db.run('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?', [pwdHash, id]);
+  if (!active || pwdHash) await db.run('DELETE FROM sessions WHERE user_id = ?', [id]);
+  const changes = [];
+  if (name !== u.name) changes.push(`nome → ${name}`);
+  if (role && role.id !== u.role_id) changes.push(`cargo ${u.role_name || '—'} → ${role.name}`);
+  if (!!active !== !!u.active) changes.push(active ? 'acesso liberado' : 'acesso bloqueado');
+  if (pwdHash) changes.push('senha redefinida');
+  await audit(req, 'usuario.editado', `${u.username}${changes.length ? `: ${changes.join(', ')}` : ''}`);
+  res.json({ ok: true });
+}));
+
+// ---------- administração: atividades e backup ----------
+app.get('/api/audit', require_('auditoria.ver'), wrap(async (req, res) => {
+  const where = [];
+  const params = [];
+  if (req.query.user_id) { where.push('user_id = ?'); params.push(Number(req.query.user_id)); }
+  if (req.query.action) { where.push('action LIKE ?'); params.push(`${str(req.query.action, 40)}%`); }
+  // Datas do filtro são do horário de Brasília (UTC-3); o registro guarda UTC.
+  if (isDate(req.query.from)) { where.push('created_at >= ?'); params.push(new Date(`${req.query.from}T00:00:00-03:00`).toISOString()); }
+  if (isDate(req.query.to)) { where.push('created_at <= ?'); params.push(new Date(`${req.query.to}T23:59:59.999-03:00`).toISOString()); }
+  const rows = await db.all(`SELECT * FROM audit_log ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT 500`, params);
+  res.json(rows);
+}));
+
+app.get('/api/backup', require_('backup.baixar'), wrap(async (req, res) => {
   const data = {
     generated_at: nowIso(),
     products: await db.all('SELECT * FROM products ORDER BY id'),
     movements: await db.all('SELECT * FROM movements ORDER BY id'),
-    users: await db.all('SELECT id, username, name, role, active, created_at FROM users ORDER BY id'),
+    roles: await db.all('SELECT * FROM roles ORDER BY id'),
+    users: await db.all('SELECT id, username, name, role_id, active, created_at FROM users ORDER BY id'),
+    audit_log: await db.all('SELECT * FROM audit_log ORDER BY id'),
   };
-  res.setHeader('Content-Disposition', `attachment; filename="backup-leiria-${data.generated_at.slice(0, 10)}.json"`);
+  await audit(req, 'backup.baixado', null);
+  res.setHeader('Content-Disposition', `attachment; filename="backup-leiria-${localDate()}.json"`);
   res.json(data);
 }));
 
@@ -452,6 +789,7 @@ app.use('/api', (req, res) => res.status(404).json({ error: 'Rota não encontrad
 
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
+  if (res.headersSent) return res.end();
   if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
   if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'JSON inválido.' });
   console.error(err);
@@ -461,11 +799,11 @@ app.use((err, req, res, next) => {
 const PORT = Number(process.env.PORT) || 5180;
 if (require.main === module) {
   db.init().then(() => {
-    app.listen(PORT, () => console.log(`Fazenda Leiria — estoque em http://localhost:${PORT} (banco: ${db.kind()})`));
+    app.listen(PORT, () => console.log(`Fazenda Leiria — estoque em http://localhost:${PORT} (banco: ${db.kind()}, IA: ${assistant.enabled ? assistant.model : 'desligada'})`));
   }).catch((e) => {
     console.error('Falha ao iniciar o banco de dados:', e);
     process.exit(1);
   });
 }
 
-module.exports = { app, db };
+module.exports = { app, db, setAssistantClient, parseNumber, runAiToolForTest: runAiTool };
