@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#2f5d3a">
+  <title>Estoque · Fazenda Leiria</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Login -->
+  <section id="login-view" class="login" hidden>
+    <form id="login-form" class="login-card" autocomplete="on">
+      <img src="icon.svg" alt="" class="login-logo" width="56" height="56">
+      <h1>Fazenda Leiria</h1>
+      <p class="muted">Controle de estoque</p>
+      <label>Usuário
+        <input name="username" autocomplete="username" autocapitalize="none" required>
+      </label>
+      <label>Senha
+        <input name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <p class="form-error" id="login-error" hidden></p>
+      <button class="btn primary block" type="submit">Entrar</button>
+    </form>
+  </section>
+
+  <!-- App -->
+  <div id="app-view" class="shell" hidden>
+    <aside class="sidebar">
+      <div class="brand"><img src="icon.svg" alt="" width="32" height="32"><div><strong>Fazenda Leiria</strong><span>Estoque</span></div></div>
+      <nav id="nav">
+        <a href="#/painel" data-route="painel"><span class="ico">▦</span><span>Painel</span></a>
+        <a href="#/movimentar" data-route="movimentar"><span class="ico">⇅</span><span>Movimentar</span></a>
+        <a href="#/estoque" data-route="estoque"><span class="ico">▤</span><span>Estoque</span></a>
+        <a href="#/historico" data-route="historico"><span class="ico">☰</span><span>Histórico</span></a>
+        <a href="#/usuarios" data-route="usuarios" class="admin-only"><span class="ico">☺</span><span>Usuários</span></a>
+      </nav>
+      <div class="user-box">
+        <span id="user-name"></span>
+        <button class="link" id="btn-password" type="button">Trocar senha</button>
+        <button class="link" id="btn-logout" type="button">Sair</button>
+      </div>
+    </aside>
+    <main id="main" tabindex="-1"></main>
+  </div>
+
+  <!-- Diálogos -->
+  <dialog id="dlg-product">
+    <form id="product-form" method="dialog">
+      <h2 id="product-title">Novo produto</h2>
+      <div class="grid2">
+        <label class="span2">Nome do produto *<input name="name" required maxlength="150" placeholder="Ex.: Glifosato 480"></label>
+        <label>Categoria *<select name="category" required></select></label>
+        <label>Tipo / classe<input name="subtype" maxlength="60" list="subtypes" placeholder="Ex.: Herbicida"></label>
+        <label>Unidade *<select name="unit" required></select></label>
+        <label>Estoque mínimo<input name="min_stock" inputmode="decimal" placeholder="0"></label>
+        <label class="defensivo-only">Princípio ativo<input name="active_ingredient" maxlength="200"></label>
+        <label class="defensivo-only">Fabricante<input name="manufacturer" maxlength="150"></label>
+        <label class="span2">Observações<textarea name="notes" rows="2" maxlength="2000"></textarea></label>
+        <label class="check span2" id="product-active-wrap" hidden><input type="checkbox" name="active"> Produto ativo</label>
+      </div>
+      <datalist id="subtypes">
+        <option value="Herbicida"><option value="Fungicida"><option value="Inseticida"><option value="Acaricida">
+        <option value="Nematicida"><option value="Adjuvante"><option value="Tratamento de sementes">
+        <option value="Soja em grão"><option value="Milho em grão"><option value="Adubo NPK"><option value="Ureia"><option value="Calcário">
+      </datalist>
+      <p class="form-error" hidden></p>
+      <div class="actions"><button class="btn" value="cancel" formnovalidate>Cancelar</button><button class="btn primary" type="submit">Salvar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-password">
+    <form id="password-form" method="dialog">
+      <h2>Trocar senha</h2>
+      <p class="muted" id="password-forced" hidden>Por segurança, troque a senha provisória antes de continuar.</p>
+      <label>Senha atual<input name="current" type="password" autocomplete="current-password" required></label>
+      <label>Nova senha (mín. 8 caracteres)<input name="next" type="password" autocomplete="new-password" minlength="8" required></label>
+      <label>Repita a nova senha<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
+      <p class="form-error" hidden></p>
+      <div class="actions"><button class="btn" value="cancel" id="password-cancel" formnovalidate>Cancelar</button><button class="btn primary" type="submit">Salvar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-user">
+    <form id="user-form" method="dialog">
+      <h2 id="user-title">Novo usuário</h2>
+      <label>Nome<input name="name" required maxlength="120"></label>
+      <label>Usuário (login)<input name="username" required maxlength="60" autocapitalize="none" pattern="[a-z0-9._\-]{3,60}"></label>
+      <label>Perfil<select name="role"><option value="operador">Operador (registra movimentações e produtos)</option><option value="admin">Administrador (tudo + usuários e cancelamentos)</option></select></label>
+      <label><span id="user-pwd-label">Senha provisória</span><input name="password" type="text" minlength="8" autocomplete="off"></label>
+      <label class="check" id="user-active-wrap" hidden><input type="checkbox" name="active"> Acesso ativo</label>
+      <p class="muted small">A pessoa será obrigada a trocar a senha provisória no primeiro acesso.</p>
+      <p class="form-error" hidden></p>
+      <div class="actions"><button class="btn" value="cancel" formnovalidate>Cancelar</button><button class="btn primary" type="submit">Salvar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-cancel">
+    <form id="cancel-form" method="dialog">
+      <h2>Cancelar movimentação</h2>
+      <p id="cancel-desc" class="muted"></p>
+      <p class="small">O registro não é apagado: fica no histórico marcado como cancelado e deixa de contar no estoque.</p>
+      <label>Motivo *<textarea name="reason" rows="2" required maxlength="500"></textarea></label>
+      <p class="form-error" hidden></p>
+      <div class="actions"><button class="btn" value="cancel" formnovalidate>Voltar</button><button class="btn danger" type="submit">Cancelar movimentação</button></div>
+    </form>
+  </dialog>
+
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
