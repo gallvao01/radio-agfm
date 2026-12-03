@@ -7,6 +7,7 @@ delete process.env.ANTHROPIC_API_KEY;
 process.env.API_RATE_LIMIT = '100000';
 const test = require('node:test');
 const assert = require('node:assert');
+process.env.ADMIN_PASSWORD = 'Leiria@2026'; // usuário admin provisório usado nos testes
 const { app, db, setAssistantClient, parseNumber } = require('../server/index');
 
 let base;
@@ -409,3 +410,35 @@ test('rastreio: quem alterou estoque e produtos', async () => {
   assert.equal((await call('pedro', 'GET', '/audit.csv')).status, 403);
 });
 
+
+test('admin master e correções da revisão', async () => {
+  // Admin master entra com "Leiria" (maiúscula ou não), sem troca obrigatória de senha.
+  const login = await call('m', 'POST', '/login', { username: 'Leiria', password: 'leiria123' });
+  assert.equal(login.status, 200);
+  const me = (await call('m', 'GET', '/me')).data;
+  assert.equal(me.mustChangePassword, false);
+  assert.ok(me.permissions.includes('usuarios.gerenciar'));
+  const users = (await call('a', 'GET', '/users')).data;
+  const master = users.find((u) => u.username === 'leiria');
+  assert.equal(master.is_master, true);
+  // Outro administrador não mexe no master; o master não pode ser bloqueado nem rebaixado.
+  assert.equal((await call('a', 'PUT', `/users/${master.id}`, { active: false })).status, 403);
+  assert.equal((await call('a', 'PUT', `/users/${master.id}`, { password: 'trocada123' })).status, 403);
+  assert.equal((await call('m', 'PUT', `/users/${master.id}`, { active: false })).status, 400);
+  const oper = (await call('m', 'GET', '/roles')).data.find((r) => r.name === 'Operador');
+  assert.equal((await call('m', 'PUT', `/users/${master.id}`, { role_id: oper.id })).status, 400);
+  assert.equal((await call('m', 'PUT', `/users/${master.id}`, { name: 'Dono Leiria' })).status, 200);
+  // Datas que não existem são recusadas.
+  const prod = (await call('m', 'POST', '/products', { name: 'Teste revisão', category: 'Defensivo', unit: 'L' })).data.id;
+  for (const date of ['2026-02-30', '2026-04-31', '2026-13-01', '1999-12-31']) {
+    assert.equal((await call('m', 'POST', '/movements', { type: 'entrada', product_id: prod, quantity: '1', date })).status, 400, date);
+  }
+  // Quantidade que vira zero ao arredondar é recusada.
+  assert.equal((await call('m', 'POST', '/movements', { type: 'entrada', product_id: prod, quantity: '0,0004', date: '2026-02-28' })).status, 400);
+  // Totais do período calculados no servidor sobre tudo (mesmo além do limite da lista).
+  for (let i = 0; i < 5; i++) await call('m', 'POST', '/movements', { type: 'entrada', product_id: prod, quantity: '10', date: '2026-03-02' });
+  await call('m', 'POST', '/movements', { type: 'saida', product_id: prod, quantity: '7,5', date: '2026-03-03' });
+  const sum = (await call('m', 'GET', `/movements/summary?product_id=${prod}&from=2026-03-01&to=2026-03-31`)).data;
+  assert.deepEqual([sum.total, sum.entradas, sum.saidas, sum.products[0].entradas, sum.products[0].saidas], [6, 5, 1, 50, 7.5]);
+  assert.equal((await call('m', 'GET', `/movements?limit=2&product_id=${prod}`)).data.length, 2);
+});

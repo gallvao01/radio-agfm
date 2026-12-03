@@ -523,7 +523,7 @@ async function renderStock(main, params) {
     ${mobileUserBar()}
     <div class="page-head">
       <div><h1>Estoque</h1><p class="muted">Produtos cadastrados e saldo atual.</p></div>
-      <div class="head-actions"><button class="btn" id="btn-scan-stock">${CAM_ICON} Escanear código</button> <a class="btn" href="#/relatorio?tipo=estoque">${REPORT_ICON} Relatório</a> ${can('produtos.gerenciar') ? '<button class="btn primary" id="btn-new-product">+ Novo produto</button>' : ''}</div>
+      <div class="head-actions"><button class="btn" id="btn-scan-stock">${CAM_ICON} Escanear código</button> ${reportCan.estoque() ? `<a class="btn" href="#/relatorio?tipo=estoque">${REPORT_ICON} Relatório</a>` : ''} ${can('produtos.gerenciar') ? '<button class="btn primary" id="btn-new-product">+ Novo produto</button>' : ''}</div>
     </div>
     <div class="card">
       <div class="filters">
@@ -1039,7 +1039,7 @@ $('#label-file').addEventListener('change', async (e) => {
     let msg = filled.length ? 'Pronto! Confira os campos destacados antes de salvar.' : 'Não consegui ler os dados. Tente outra foto, de frente e com boa luz.';
     if (d.observacao) msg += ` ${d.observacao}`;
     labelStatus(msg, { error: !filled.length });
-    if (d.ja_cadastrado) formError(f, `Atenção: parece que esse produto já está cadastrado como "${d.ja_cadastrado.name}".`);
+    if (d.ja_cadastrado) formError(f, d.ja_cadastrado.name ? `Atenção: parece que esse produto já está cadastrado como "${d.ja_cadastrado.name}".` : 'Atenção: parece que esse produto já está cadastrado em uma categoria que seu cargo não vê.');
   } catch (ex) {
     labelStatus(ex.message, { error: true });
   } finally {
@@ -1058,7 +1058,7 @@ async function renderHistory(main, params) {
     ${mobileUserBar()}
     <div class="page-head">
       <div><h1>Histórico</h1><p class="muted">Todas as entradas e saídas registradas.</p></div>
-      <div>${can('historico.exportar') ? `<a class="btn" id="btn-csv" href="#/relatorio?tipo=historico">${REPORT_ICON} Relatório</a>` : ''}</div>
+      <div>${reportCan.historico() ? `<a class="btn" id="btn-csv" href="#/relatorio?tipo=historico">${REPORT_ICON} Relatório</a>` : ''}</div>
     </div>
     <div class="card">
       <details class="filter-box"${isPhone() ? '' : ' open'}><summary>Filtros</summary>
@@ -1083,16 +1083,17 @@ async function renderHistory(main, params) {
   let seq = 0;
   const draw = async () => {
     const mine = ++seq;
-    const rows = await api(`/movements?limit=1000&${qs()}`);
+    const p = products.find((x) => String(x.id) === form.product_id.value);
+    const [rows, sum] = await Promise.all([api(`/movements?limit=1000&${qs()}`), p ? api(`/movements/summary?${qs()}`) : null]);
     if (mine !== seq) return; // um filtro mais novo já foi aplicado
     $('#hist-list').innerHTML = movementTable(rows, { cancel: can('mov.cancelar') });
-    const p = products.find((x) => String(x.id) === form.product_id.value);
+    const more = rows.length >= 1000 ? ' Mostrando os 1000 lançamentos mais recentes; diminua o período para ver os anteriores.' : '';
     if (p) {
-      const live = rows.filter((r) => !r.canceled);
-      const sum = (t) => live.filter((r) => r.type === t).reduce((a, r) => a + Number(r.quantity), 0);
-      $('#hist-summary').innerHTML = `<p>${esc(p.name)} — no período: entradas <strong>${fmt(sum('entrada'))} ${esc(p.unit)}</strong>, saídas <strong>${fmt(sum('saida'))} ${esc(p.unit)}</strong>. Estoque atual: <strong>${fmt(p.stock)} ${esc(p.unit)}</strong>.</p>`;
+      // Totais calculados no servidor sobre todos os lançamentos do filtro (não só os listados).
+      const t = sum.products[0] || { entradas: 0, saidas: 0 };
+      $('#hist-summary').innerHTML = `<p>${esc(p.name)} — no período: entradas <strong>${fmt(t.entradas)} ${esc(p.unit)}</strong>, saídas <strong>${fmt(t.saidas)} ${esc(p.unit)}</strong>. Estoque atual: <strong>${fmt(p.stock)} ${esc(p.unit)}</strong>.${more}</p>`;
     } else {
-      $('#hist-summary').innerHTML = rows.length >= 1000 ? '<p>Mostrando as 1000 mais recentes. Use os filtros ou exporte a planilha para ver tudo.</p>' : '';
+      $('#hist-summary').innerHTML = more ? `<p>${more.trim()}</p>` : '';
     }
     const csv = $('#btn-csv');
     if (csv) csv.href = `#/relatorio?tipo=historico&${qs()}`;
@@ -1150,7 +1151,7 @@ $('#cancel-form').addEventListener('submit', (e) => {
 // ---------- relatórios (documento para ler no celular e imprimir em A4 / salvar PDF) ----------
 const PRINT_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V3h10v6M7 18H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M7 14h10v7H7z"/></svg>';
 const REPORT_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6M9 9h1"/></svg>';
-const reportCan = { estoque: () => can('estoque.ver'), historico: () => can('historico.ver'), rastreio: () => can('auditoria.ver') };
+const reportCan = { estoque: () => can('estoque.ver'), historico: () => can('historico.ver') && can('historico.exportar'), rastreio: () => can('auditoria.ver') };
 const nowBR = () => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
 // Número do documento: data e hora da emissão (ajuda a identificar a versão impressa).
 const docNumber = (prefix) => `${prefix}-${new Date().toLocaleString('sv-SE', { timeZone: 'America/Sao_Paulo' }).replace(/\D/g, '').slice(0, 12)}`;
@@ -1206,7 +1207,18 @@ function docTable(cols, body, { compact } = {}) {
 }
 const stTag = (tone, text) => `<span class="st st-${tone}">${text}</span>`;
 const prodLine = (p) => `<span class="p-name">${esc(p.name)}</span>${[p.subtype, p.active_ingredient].filter(Boolean).length ? `<span class="p-sub">${esc([p.subtype, p.active_ingredient].filter(Boolean).join(' · '))}</span>` : ''}`;
-const describePeriod = (f) => (f.get('from') || f.get('to') ? `${f.get('from') ? fmtDate(f.get('from')) : 'início'} a ${f.get('to') ? fmtDate(f.get('to')) : fmtDate(today())}` : 'Todo o período');
+// Só datas que existem (o servidor ignora filtro com data inválida; o relatório não pode dizer outra coisa).
+const isoOk = (v) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) return '';
+  const [y, m, d] = v.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return y >= 2000 && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d ? v : '';
+};
+const describePeriod = (f) => {
+  const from = isoOk(f.get('from'));
+  const to = isoOk(f.get('to'));
+  return esc(from || to ? `${from ? fmtDate(from) : 'início'} a ${fmtDate(to || today())}` : 'Todo o período');
+};
 
 async function renderReport(main, params) {
   const tipo = reportCan[params.get('tipo')] ? params.get('tipo') : 'estoque';
@@ -1267,7 +1279,7 @@ async function renderReport(main, params) {
   }
 
   if (tipo === 'historico') {
-    const [rows, products] = await Promise.all([api(`/movements?limit=2000&${filters}`), api('/products?all=1')]);
+    const [rows, products, sum] = await Promise.all([api(`/movements?limit=2000&${filters}`), api('/products?all=1'), api(`/movements/summary?${filters}`)]);
     const values = can('valores.ver');
     const prod = products.find((p) => String(p.id) === filters.get('product_id'));
     const scope = [
@@ -1276,17 +1288,12 @@ async function renderReport(main, params) {
       filters.get('type') ? `Tipo: <strong>${filters.get('type') === 'entrada' ? 'somente entradas' : 'somente saídas'}</strong>` : '',
       filters.get('canceled') === '1' ? 'Inclui lançamentos cancelados' : '',
     ].filter(Boolean).join(' · ');
-    const live = rows.filter((r) => !r.canceled);
-    const anyCanceled = rows.length !== live.length;
-    const totals = new Map();
-    for (const r of live) {
-      const t = totals.get(r.product_id) || { name: r.product_name, category: r.category, unit: r.unit, e: 0, s: 0, n: 0 };
-      t[r.type === 'entrada' ? 'e' : 's'] += Number(r.quantity);
-      t.n++;
-      totals.set(r.product_id, t);
-    }
-    const tot = [...totals.values()].sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
-    const sumValue = live.reduce((a, r) => a + (r.unit_price == null ? 0 : Number(r.unit_price) * Number(r.quantity)), 0);
+    // Totais vêm do servidor, somados sobre todos os lançamentos do filtro (a lista abaixo tem limite).
+    const anyCanceled = rows.some((r) => r.canceled) || sum.canceled > 0;
+    const tot = sum.products.map((t) => ({ name: t.name, category: t.category, unit: t.unit, e: t.entradas, s: t.saidas, n: t.n }))
+      .sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+    const sumValue = sum.valor || 0;
+    const truncated = rows.length >= 2000;
     // Larguras somam 100%: o que sobra (sem valores / sem canceladas) vai para Produto e Origem/destino.
     const spare = (values ? 0 : 17) + (anyCanceled ? 0 : 11);
     const cols = [
@@ -1304,11 +1311,11 @@ async function renderReport(main, params) {
       scope: scope || 'Todas as entradas e saídas válidas do período.',
       back: `#/historico?${filters}`,
       summary: [
-        { label: 'Lançamentos', value: fmt(live.length) },
-        { label: 'Entradas', value: fmt(live.filter((r) => r.type === 'entrada').length) },
-        { label: 'Saídas', value: fmt(live.filter((r) => r.type === 'saida').length) },
+        { label: 'Lançamentos', value: fmt(sum.total) },
+        { label: 'Entradas', value: fmt(sum.entradas) },
+        { label: 'Saídas', value: fmt(sum.saidas) },
         { label: 'Produtos movimentados', value: fmt(tot.length) },
-        ...(anyCanceled ? [{ label: 'Cancelados', value: fmt(rows.length - live.length), tone: 'danger' }] : []),
+        ...(sum.canceled ? [{ label: 'Cancelados', value: fmt(sum.canceled), tone: 'danger' }] : []),
         ...(values && sumValue ? [{ label: 'Valor lançado', value: money(sumValue) }] : []),
       ],
       sections: [
@@ -1325,7 +1332,7 @@ async function renderReport(main, params) {
         },
         {
           title: 'Lançamentos',
-          count: `${plural(rows.length, 'lançamento', 'lançamentos')}${rows.length >= 2000 ? ' (os 2000 mais recentes)' : ''}`,
+          count: truncated ? `os 2000 mais recentes de ${fmt(sum.total + sum.canceled)}` : plural(rows.length, 'lançamento', 'lançamentos'),
           html: rows.length ? docTable(cols, `<tbody>${rows.map((r) => `<tr class="${r.canceled ? 'cx' : ''}">
               <td class="c">${fmtDate(r.date)}</td>
               <td class="${r.type === 'entrada' ? 'c-entrada' : 'c-saida'}"><strong>${r.type === 'entrada' ? 'Entrada' : 'Saída'}</strong></td>
@@ -1339,7 +1346,8 @@ async function renderReport(main, params) {
             </tr>`).join('')}</tbody>`) : '<p class="doc-empty">Nenhum lançamento encontrado.</p>',
         },
       ],
-      notes: anyCanceled ? 'Lançamentos cancelados aparecem riscados, com o motivo, e não entram nos totais.' : null,
+      notes: [anyCanceled ? 'Lançamentos cancelados aparecem riscados, com o motivo, e não entram nos totais.' : '',
+        truncated ? 'A lista mostra os 2000 lançamentos mais recentes; o resumo e os totais consideram todos os lançamentos do período. Para listar todos, emita o relatório com um período menor.' : ''].filter(Boolean).join(' ') || null,
     });
   }
 
@@ -1429,11 +1437,11 @@ async function renderUsers(body) {
       <div class="table-wrap"><table class="stack">
       <thead><tr><th>Nome</th><th>Usuário</th><th>Cargo</th><th>Situação</th><th>Último acesso</th><th></th></tr></thead>
       <tbody>${users.map((u) => `<tr>
-        <td>${esc(u.name)}${u.id === state.me.id ? ' <span class="tag cat">você</span>' : ''}</td><td>${esc(u.username)}</td>
+        <td>${esc(u.name)}${u.is_master ? ' <span class="tag master">Master</span>' : ''}${u.id === state.me.id ? ' <span class="tag cat">você</span>' : ''}</td><td>${esc(u.username)}</td>
         <td>${esc(u.role_name || '—')}</td>
         <td>${u.active ? (u.must_change_password ? '<span class="tag low">senha provisória</span>' : '<span class="tag entrada">ativo</span>') : '<span class="tag off">bloqueado</span>'}</td>
         <td class="small muted">${fmtDateTime(u.last_login)}</td>
-        <td class="num"><button class="btn small" data-user="${u.id}">Editar</button></td>
+        <td class="num">${u.is_master && u.id !== state.me.id ? '<span class="small muted">protegido</span>' : `<button class="btn small" data-user="${u.id}">Editar</button>`}</td>
       </tr>`).join('')}</tbody></table></div>
     </div>`;
   $('#btn-new-user').addEventListener('click', () => openUser(null));
@@ -1458,7 +1466,9 @@ function openUser(u) {
   $('#user-pwd-label').textContent = u ? 'Nova senha provisória (deixe em branco para manter)' : 'Senha provisória';
   f.password.required = !u;
   f.username.disabled = !!u;
-  $('#user-active-wrap').hidden = !u;
+  const master = !!u?.is_master;
+  f.role_id.disabled = master;
+  $('#user-active-wrap').hidden = !u || master;
   if (u) {
     f.name.value = u.name;
     f.username.value = u.username;
@@ -1475,9 +1485,10 @@ $('#user-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const f = e.target;
   const id = f.dataset.id;
-  const body = { name: f.name.value, role_id: Number(f.role_id.value) };
+  const body = { name: f.name.value };
+  if (!f.role_id.disabled) body.role_id = Number(f.role_id.value);
   if (f.password.value) body.password = f.password.value;
-  if (id) body.active = f.active.checked; else body.username = f.username.value;
+  if (id) { if (!$('#user-active-wrap').hidden) body.active = f.active.checked; } else body.username = f.username.value;
   submitting(f, async () => {
     await api(id ? `/users/${id}` : '/users', { method: id ? 'PUT' : 'POST', body });
     $('#dlg-user').close();

@@ -59,7 +59,13 @@ const str = (v, max = 200) => (v == null ? '' : String(v).trim().slice(0, max));
 const optStr = (v, max) => { const s = str(v, max); return s || null; };
 const brDate = (iso) => iso.split('-').reverse().join('/');
 const permLabels = (keys) => keys.map((k) => PERMISSIONS.find((p) => p.key === k)?.label || k).join(', ');
-const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
+// Data AAAA-MM-DD que existe de verdade (recusa 31/02, 31/04 etc.).
+const isDate = (s) => {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return y >= 2000 && dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+};
 const localDate = (offsetDays = 0) => new Date(Date.now() + offsetDays * 864e5).toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
 
 class HttpError extends Error {
@@ -150,6 +156,7 @@ function parseRole(r) {
   try { permissions = cleanPermissions(JSON.parse(r.permissions)); } catch { /* vazio */ }
   try {
     const c = r.categories ? JSON.parse(r.categories) : null;
+    // Lista salva vira só as categorias que existem; se nenhuma sobrar, o cargo não vê nenhuma (nunca "todas").
     categories = Array.isArray(c) && c.length ? c.filter((x) => CATEGORIES.includes(x)) : null;
   } catch { /* todas */ }
   return { id: r.id, name: r.name, description: r.description, permissions, categories, system: !!r.is_system };
@@ -182,6 +189,7 @@ const require_ = (...perms) => (req, res, next) => (perms.some((p) => can(req.us
 const catAllowed = (user, category) => !user.categories || user.categories.includes(category);
 function catClause(user, column = 'p.category') {
   if (!user.categories) return { sql: '', params: [] };
+  if (!user.categories.length) return { sql: '1 = 0', params: [] };
   return { sql: `${column} IN (${user.categories.map(() => '?').join(', ')})`, params: [...user.categories] };
 }
 
@@ -239,7 +247,7 @@ app.post('/api/me/password', wrap(async (req, res) => {
   const current = String(req.body.current || '');
   const next = String(req.body.next || '');
   if (next.length < 8) throw new HttpError(400, 'A nova senha precisa ter pelo menos 8 caracteres.');
-  if (next.length > 72) throw new HttpError(400, 'A nova senha pode ter no máximo 72 caracteres.');
+  if (Buffer.byteLength(next, 'utf8') > 72) throw new HttpError(400, 'A nova senha pode ter no máximo 72 caracteres.');
   const u = await db.get('SELECT password_hash FROM users WHERE id = ?', [req.user.id]);
   if (!bcrypt.compareSync(current, u.password_hash)) throw new HttpError(400, 'Senha atual incorreta.');
   if (bcrypt.compareSync(next, u.password_hash)) throw new HttpError(400, 'A nova senha precisa ser diferente da atual.');
@@ -305,11 +313,13 @@ function barcodeVariants(code) {
   return /^0\d{12}$/.test(code) ? [code, code.slice(1)] : [code];
 }
 
-async function assertBarcodeFree(barcode, exceptId) {
+// Nome do outro produto só aparece para quem pode ver a categoria dele.
+const otherName = (user, other) => (catAllowed(user, other.category) ? ` no produto "${other.name}"` : ' em um produto de outra categoria');
+async function assertBarcodeFree(barcode, exceptId, user) {
   if (!barcode) return;
   const v = barcodeVariants(barcode);
-  const other = await db.get(`SELECT id, name FROM products WHERE barcode IN (${v.map(() => '?').join(', ')}) AND active = 1 AND id <> ?`, [...v, exceptId || 0]);
-  if (other) throw new HttpError(409, `Esse código de barras já está no produto "${other.name}".`);
+  const other = await db.get(`SELECT id, name, category FROM products WHERE barcode IN (${v.map(() => '?').join(', ')}) AND active = 1 AND id <> ?`, [...v, exceptId || 0]);
+  if (other) throw new HttpError(409, `Esse código de barras já está${otherName(user, other)}.`);
 }
 
 function validateProduct(body, user) {
@@ -352,7 +362,7 @@ app.post('/api/products', require_('produtos.gerenciar'), wrap(async (req, res) 
   const p = validateProduct(req.body, req.user);
   const dup = await db.get('SELECT id FROM products WHERE LOWER(name) = LOWER(?) AND active = 1', [p.name]);
   if (dup) throw new HttpError(409, 'Já existe um produto ativo com esse nome.');
-  await assertBarcodeFree(p.barcode);
+  await assertBarcodeFree(p.barcode, 0, req.user);
   const r = await db.run(
     `INSERT INTO products (name, category, subtype, unit, active_ingredient, manufacturer, barcode, min_stock, notes, active, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
@@ -376,7 +386,7 @@ app.put('/api/products/:id', require_('produtos.gerenciar'), wrap(async (req, re
   if (active) {
     const dup = await db.get('SELECT id FROM products WHERE LOWER(name) = LOWER(?) AND active = 1 AND id <> ?', [p.name, id]);
     if (dup) throw new HttpError(409, 'Já existe outro produto ativo com esse nome.');
-    await assertBarcodeFree(p.barcode, id);
+    await assertBarcodeFree(p.barcode, id, req.user);
   }
   await db.run(
     `UPDATE products SET name = ?, category = ?, subtype = ?, unit = ?, active_ingredient = ?, manufacturer = ?,
@@ -442,6 +452,36 @@ app.get('/api/movements', require_('historico.ver'), wrap(async (req, res) => {
   res.json(rows.map((r) => shapeMovement(r, req.user)));
 }));
 
+// Totais do período com os mesmos filtros do histórico, calculados no banco sobre TODOS os lançamentos
+// (a lista é limitada; os totais não podem ser).
+app.get('/api/movements/summary', require_('historico.ver'), wrap(async (req, res) => {
+  const f = movementFilters({ ...req.query, canceled: '0' }, req.user);
+  const showValues = can(req.user, 'valores.ver');
+  const rows = await db.all(
+    `SELECT m.product_id, p.name AS product_name, p.category, p.unit, COUNT(*) AS n,
+            SUM(CASE WHEN m.type = 'entrada' THEN 1 ELSE 0 END) AS n_entradas,
+            COALESCE(SUM(CASE WHEN m.type = 'entrada' THEN m.quantity ELSE 0 END), 0) AS entradas,
+            COALESCE(SUM(CASE WHEN m.type = 'saida' THEN m.quantity ELSE 0 END), 0) AS saidas,
+            COALESCE(SUM(m.unit_price * m.quantity), 0) AS valor
+       FROM movements m JOIN products p ON p.id = m.product_id ${f.sql}
+      GROUP BY m.product_id, p.name, p.category, p.unit`, f.params);
+  let canceled = 0;
+  if (req.query.canceled === '1') {
+    const fc = movementFilters({ ...req.query, canceled: '1' }, req.user);
+    canceled = Number((await db.get(`SELECT COUNT(*) AS n FROM movements m JOIN products p ON p.id = m.product_id ${fc.sql ? `${fc.sql} AND` : 'WHERE'} m.canceled = 1`, fc.params)).n);
+  }
+  const products = rows.map((r) => ({
+    product_id: r.product_id, name: r.product_name, category: r.category, unit: r.unit, n: Number(r.n),
+    entradas: round3(r.entradas), saidas: round3(r.saidas), n_entradas: Number(r.n_entradas),
+  }));
+  const n = products.reduce((a, r) => a + r.n, 0);
+  const nEntradas = products.reduce((a, r) => a + r.n_entradas, 0);
+  res.json({
+    products, total: n, entradas: nEntradas, saidas: n - nEntradas, canceled,
+    valor: showValues ? Math.round(rows.reduce((a, r) => a + Number(r.valor), 0) * 100) / 100 : null,
+  });
+}));
+
 app.get('/api/movements.csv', require_('historico.exportar'), wrap(async (req, res) => {
   const f = movementFilters(req.query, req.user);
   const rows = await db.all(`${MOVEMENT_SELECT} ${f.sql} ORDER BY m.date DESC, m.id DESC`, f.params);
@@ -486,7 +526,8 @@ app.post('/api/movements', wrap(async (req, res) => {
     throw new HttpError(403, `Seu cargo não pode registrar ${type === 'entrada' ? 'entradas' : 'saídas'}.`);
   }
   const productId = Number(b.product_id);
-  const quantity = parseNumber(String(b.quantity ?? ''));
+  const rawQty = parseNumber(String(b.quantity ?? ''));
+  const quantity = Number.isFinite(rawQty) ? round3(rawQty) : rawQty; // grava com 3 casas; valida já arredondado
   const unitPrice = !can(req.user, 'valores.ver') || b.unit_price === '' || b.unit_price == null ? null : parseNumber(String(b.unit_price));
   const date = str(b.date, 10);
   if (!productId) throw new HttpError(400, 'Escolha o produto.');
@@ -517,7 +558,7 @@ app.post('/api/movements', wrap(async (req, res) => {
       const r = await tx.run(
         `INSERT INTO movements (product_id, type, quantity, unit_price, date, counterpart, field, lot, invoice, notes, user_id, canceled, created_at, client_ref)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-        [productId, type, round3(quantity), unitPrice, date, optStr(b.counterpart, 150), type === 'saida' ? optStr(b.field, 100) : null,
+        [productId, type, quantity, unitPrice, date, optStr(b.counterpart, 150), type === 'saida' ? optStr(b.field, 100) : null,
           optStr(b.lot, 80), optStr(b.invoice, 80), optStr(b.notes, 2000), req.user.id, nowIso(), clientRef]
       );
       return { id: r.lastInsertRowid, product };
@@ -769,13 +810,18 @@ app.post('/api/ai/label', require_('produtos.gerenciar'), labelLimiter, express.
     data.codigo_barras = code || null;
     if (code) {
       const v = barcodeVariants(code);
-      const existing = await db.get(`SELECT id, name FROM products WHERE barcode IN (${v.map(() => '?').join(', ')}) AND active = 1`, v);
+      const existing = await db.get(`SELECT id, name, category FROM products WHERE barcode IN (${v.map(() => '?').join(', ')}) AND active = 1`, v);
       if (existing) data.ja_cadastrado = existing;
     }
   }
   if (!data.ja_cadastrado && data.nome_comercial) {
-    const existing = await db.get('SELECT id, name FROM products WHERE LOWER(name) = LOWER(?) AND active = 1', [data.nome_comercial]);
+    const existing = await db.get('SELECT id, name, category FROM products WHERE LOWER(name) = LOWER(?) AND active = 1', [data.nome_comercial]);
     if (existing) data.ja_cadastrado = existing;
+  }
+  // Produto de categoria que o cargo não vê: avisa sem revelar nome nem id.
+  if (data.ja_cadastrado) {
+    const e = data.ja_cadastrado;
+    data.ja_cadastrado = catAllowed(req.user, e.category) ? { id: e.id, name: e.name } : { id: null, name: null };
   }
   await audit(req, 'ia.embalagem', data.nome_comercial ? `Leu "${data.nome_comercial}"` : 'Não reconheceu a embalagem');
   res.json(data);
@@ -849,12 +895,12 @@ app.delete('/api/roles/:id', require_('usuarios.gerenciar'), wrap(async (req, re
 // ---------- administração: usuários ----------
 app.get('/api/users', require_('usuarios.gerenciar'), wrap(async (req, res) => {
   const rows = await db.all(
-    `SELECT u.id, u.username, u.name, u.role_id, r.name AS role_name, u.active, u.must_change_password, u.created_at
-       FROM users u LEFT JOIN roles r ON r.id = u.role_id ORDER BY u.name`
+    `SELECT u.id, u.username, u.name, u.role_id, r.name AS role_name, u.active, u.must_change_password, u.created_at, u.is_master
+       FROM users u LEFT JOIN roles r ON r.id = u.role_id ORDER BY u.is_master DESC, u.name`
   );
   const last = await db.all("SELECT user_id, MAX(created_at) AS at FROM audit_log WHERE action = 'login' GROUP BY user_id");
   res.json(rows.map((r) => ({
-    ...r, active: !!r.active, must_change_password: !!r.must_change_password,
+    ...r, active: !!r.active, must_change_password: !!r.must_change_password, is_master: !!r.is_master,
     last_login: last.find((l) => Number(l.user_id) === r.id)?.at || null,
   })));
 }));
@@ -871,7 +917,7 @@ app.post('/api/users', require_('usuarios.gerenciar'), wrap(async (req, res) => 
   const password = String(req.body.password || '');
   if (!/^[a-z0-9._-]{3,60}$/.test(username)) throw new HttpError(400, 'Usuário deve ter 3+ caracteres (letras minúsculas, números, ponto, hífen).');
   if (!name) throw new HttpError(400, 'Informe o nome.');
-  if (password.length < 8 || password.length > 72) throw new HttpError(400, 'A senha provisória precisa ter de 8 a 72 caracteres.');
+  if (password.length < 8 || Buffer.byteLength(password, 'utf8') > 72) throw new HttpError(400, 'A senha provisória precisa ter de 8 a 72 caracteres.');
   const role = await roleById(req.body.role_id);
   if (await db.get('SELECT id FROM users WHERE username = ?', [username])) throw new HttpError(409, 'Esse usuário já existe.');
   const r = await db.run(
@@ -886,17 +932,25 @@ app.put('/api/users/:id', require_('usuarios.gerenciar'), wrap(async (req, res) 
   const id = Number(req.params.id);
   const u = await db.get('SELECT u.*, r.name AS role_name FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id = ?', [id]);
   if (!u) throw new HttpError(404, 'Usuário não encontrado.');
+  // Admin master: só ele mesmo altera a própria conta, e nunca perde o acesso total nem é bloqueado.
+  if (u.is_master) {
+    const me = await db.get('SELECT is_master FROM users WHERE id = ?', [req.user.id]);
+    if (!me?.is_master) throw new HttpError(403, 'Só o próprio Admin master pode alterar essa conta.');
+    if (req.body.active !== undefined && !req.body.active) throw new HttpError(400, 'O Admin master não pode ser bloqueado.');
+    if (req.body.role_id !== undefined && Number(req.body.role_id) !== u.role_id) throw new HttpError(400, 'O Admin master tem sempre acesso total; o cargo dele não muda.');
+  }
   const name = req.body.name !== undefined ? str(req.body.name, 120) : u.name;
   const role = req.body.role_id !== undefined ? await roleById(req.body.role_id) : null;
   const roleId = role ? role.id : u.role_id;
   const active = req.body.active !== undefined ? (req.body.active ? 1 : 0) : u.active;
   if (!name) throw new HttpError(400, 'Informe o nome.');
   const losesAdmin = !active || (role && !role.permissions.includes('usuarios.gerenciar'));
+  if (losesAdmin && id === req.user.id) throw new HttpError(400, 'Você não pode bloquear a si mesmo nem tirar o próprio acesso de administrador.');
   if (losesAdmin) await assertAnotherAdminRemains(id);
   let pwdHash = null;
   if (req.body.password) {
     const pwd = String(req.body.password);
-    if (pwd.length < 8 || pwd.length > 72) throw new HttpError(400, 'A senha provisória precisa ter de 8 a 72 caracteres.');
+    if (pwd.length < 8 || Buffer.byteLength(pwd, 'utf8') > 72) throw new HttpError(400, 'A senha provisória precisa ter de 8 a 72 caracteres.');
     pwdHash = bcrypt.hashSync(pwd, 10);
   }
   await db.run('UPDATE users SET name = ?, role_id = ?, active = ? WHERE id = ?', [name, roleId, active, id]);

@@ -168,6 +168,7 @@ tr.is-canceled td.keep { text-decoration: none; }
 .tag.saida { background: var(--saida-soft); color: var(--saida); }
 .tag.low { background: var(--warn-soft); color: var(--warn); }
 .tag.off { background: var(--surface-2); color: var(--muted); }
+.tag.master { background: #1a4f94; color: #fff; }
 .tag.cat { background: var(--surface-2); color: var(--text); font-weight: 600; }
 
 /* Filtros */

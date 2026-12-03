@@ -8,7 +8,7 @@ const PERMISSIONS = [
   { key: 'mov.entrada', label: 'Registrar entradas', group: 'Operação' },
   { key: 'mov.saida', label: 'Registrar saídas', group: 'Operação' },
   { key: 'produtos.gerenciar', label: 'Cadastrar e editar produtos', group: 'Operação' },
-  { key: 'historico.exportar', label: 'Exportar planilha (CSV)', group: 'Operação' },
+  { key: 'historico.exportar', label: 'Emitir relatório de movimentações (imprimir / PDF)', group: 'Operação' },
   { key: 'mov.cancelar', label: 'Cancelar movimentações', group: 'Gestão' },
   { key: 'usuarios.gerenciar', label: 'Gerenciar usuários e cargos', group: 'Gestão' },
   { key: 'auditoria.ver', label: 'Ver registro de atividades', group: 'Gestão' },

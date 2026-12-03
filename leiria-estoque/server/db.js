@@ -204,6 +204,7 @@ async function addColumn(table, def) {
 async function init() {
   for (const sql of schema()) await driver.exec(sql);
   await addColumn('users', `role_id ${driver.kind === 'mysql' ? 'INT' : 'INTEGER'}`);
+  await addColumn('users', `is_master ${driver.kind === 'mysql' ? 'INT' : 'INTEGER'} NOT NULL DEFAULT 0`);
   await addColumn('products', `barcode ${driver.kind === 'mysql' ? 'VARCHAR(64)' : 'TEXT'}`);
   // Identificador do envio gerado no aparelho: evita lançamento em dobro quando a internet cai e a pessoa reenvia.
   await addColumn('movements', `client_ref ${driver.kind === 'mysql' ? 'VARCHAR(64)' : 'TEXT'}`);
@@ -252,14 +253,43 @@ async function init() {
     await run('UPDATE users SET role_id = ? WHERE role_id IS NULL', [operRole.id]);
   }
 
+  // Usuário "admin" provisório: só é criado se ADMIN_PASSWORD for definida (o acesso padrão agora é o
+  // Admin master, abaixo). Uma senha padrão publicada no código seria uma porta aberta.
   const anyUser = await get('SELECT id FROM users LIMIT 1');
-  if (!anyUser) {
-    const pwd = process.env.ADMIN_PASSWORD || 'Leiria@2026';
+  if (!anyUser && process.env.ADMIN_PASSWORD) {
+    const pwd = process.env.ADMIN_PASSWORD;
     await run(
       'INSERT INTO users (username, name, password_hash, role, role_id, active, must_change_password, created_at) VALUES (?, ?, ?, ?, ?, 1, 1, ?)',
       ['admin', 'Administrador', bcrypt.hashSync(pwd, 10), 'admin', adminRole.id, now]
     );
   }
+  // Admin master (login "Leiria"): conta do dono, com acesso total, que não pode ser bloqueada nem
+  // rebaixada. Só é criada se não existir; depois disso a senha é a que o próprio dono definir.
+  // A senha inicial vem de MASTER_PASSWORD ou, sem ela, da senha combinada com o dono (aqui só o
+  // hash bcrypt: o texto da senha não fica no código).
+  const master = await get('SELECT id FROM users WHERE is_master = 1 LIMIT 1');
+  if (!master) {
+    const existing = await get("SELECT id FROM users WHERE username = 'leiria'");
+    if (existing) {
+      await run('UPDATE users SET is_master = 1, role_id = ?, active = 1 WHERE id = ?', [adminRole.id, existing.id]);
+    } else {
+      const hash = process.env.MASTER_PASSWORD
+        ? bcrypt.hashSync(process.env.MASTER_PASSWORD, 12)
+        : '$2a$12$PVdh1fPU/oUrAJ3fMAJxOea5eaRb2w8gGHgdkasrX9rJfkryvcGra';
+      await run(
+        'INSERT INTO users (username, name, password_hash, role, role_id, active, must_change_password, created_at, is_master) VALUES (?, ?, ?, ?, ?, 1, 0, ?, 1)',
+        ['leiria', 'Admin Master', hash, 'admin', adminRole.id, now]
+      );
+    }
+  }
+
+  // Instalações antigas: "admin" que nunca trocou a senha padrão pública fica bloqueado.
+  const oldAdmin = await get("SELECT id, password_hash FROM users WHERE username = 'admin' AND active = 1 AND must_change_password = 1 AND is_master = 0");
+  if (oldAdmin && !process.env.ADMIN_PASSWORD && bcrypt.compareSync('Leiria@2026', oldAdmin.password_hash)) {
+    await run('UPDATE users SET active = 0 WHERE id = ?', [oldAdmin.id]);
+    await run('DELETE FROM sessions WHERE user_id = ?', [oldAdmin.id]);
+  }
+
   const anyProduct = await get('SELECT id FROM products LIMIT 1');
   if (!anyProduct) {
     const seed = [

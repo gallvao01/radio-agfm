@@ -12,7 +12,7 @@ App web para controlar o estoque da Fazenda Leiria: **defensivos** (que você me
 - **Histórico**: todas as movimentações com filtros por produto, categoria, tipo e período, e **relatório para imprimir ou salvar em PDF** com os filtros aplicados.
 - **Administração**:
   - **Usuários**: criar, escolher o cargo, bloquear acesso, redefinir senha e ver o último acesso.
-  - **Cargos**: cada cargo tem uma lista de permissões (ver painel, registrar entradas, registrar saídas, cadastrar produtos, ver valores em R$, exportar, cancelar, usar a IA, gerenciar usuários, ver atividades, baixar backup) e pode ser **limitado a algumas categorias**, por exemplo um cargo "Armazém" que só vê e movimenta Grão. Vêm prontos: Administrador (fixo, acesso total), Gerente, Operador e Consulta, e você pode criar outros.
+  - **Cargos**: cada cargo tem uma lista de permissões (ver painel, registrar entradas, registrar saídas, cadastrar produtos, ver valores em R$, emitir relatório de movimentações, cancelar, usar a IA, gerenciar usuários, ver atividades, baixar backup) e pode ser **limitado a algumas categorias**, por exemplo um cargo "Armazém" que só vê e movimenta Grão. Vêm prontos: Administrador (fixo, acesso total), Gerente, Operador e Consulta, e você pode criar outros.
   - **Atividades**: registro de tudo o que foi feito (logins, tentativas de login erradas, lançamentos, cancelamentos, produtos, usuários, cargos, exportações e perguntas à IA), com filtros.
 
 ## Para não perder nada
@@ -36,7 +36,7 @@ npm start
 
 Abra `http://localhost:5180`. Sem configuração de MySQL, o app usa um banco SQLite local em `data/leiria.db` (bom para testar, **não use em produção na Hostinger**: esse arquivo é apagado a cada reimplantação).
 
-**Primeiro acesso:** usuário `admin`, senha `Leiria@2026` (ou o valor da variável `ADMIN_PASSWORD` no primeiro start). O app pede para trocar a senha logo em seguida.
+**Primeiro acesso:** entre com o **Admin master**, usuário `Leiria` (a senha inicial foi combinada com o dono; pode ser trocada por `MASTER_PASSWORD` antes do primeiro start). O Admin master tem acesso total, não pode ser bloqueado nem rebaixado, e só ele mesmo altera a própria conta. Em *Trocar senha* ele define uma senha nova a qualquer momento. Os demais usuários (por exemplo, o Nicolas) são criados em **Admin → Usuários** e trocam a senha provisória no primeiro acesso.
 
 ## Publicar (Hostinger ou similar)
 
@@ -51,7 +51,8 @@ Abra `http://localhost:5180`. Sem configuração de MySQL, o app usa um banco SQ
 | `DB_USER` | usuário do MySQL |
 | `DB_PASSWORD` | senha do MySQL |
 | `DB_NAME` | nome do banco |
-| `ADMIN_PASSWORD` | senha inicial do admin (opcional) |
+| `MASTER_PASSWORD` | opcional; senha inicial do Admin master (`Leiria`), usada só quando a conta é criada |
+| `ADMIN_PASSWORD` | opcional; cria também um usuário `admin` provisório com essa senha |
 | `ANTHROPIC_API_KEY` | chave da API da Anthropic, para ligar o assistente de IA |
 | `AI_MODEL` | opcional; padrão `claude-opus-5-5` |
 | `AI_WEB_SEARCH` | opcional; `0` desliga a pesquisa na web do assistente |
