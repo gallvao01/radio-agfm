@@ -55,6 +55,7 @@ Abra `http://localhost:5180`. Sem configuração de MySQL, o app usa um banco SQ
 | `ANTHROPIC_API_KEY` | chave da API da Anthropic, para ligar o assistente de IA |
 | `AI_MODEL` | opcional; padrão `claude-opus-5-5` |
 | `AI_WEB_SEARCH` | opcional; `0` desliga a pesquisa na web do assistente |
+| `API_RATE_LIMIT` | opcional; requisições por minuto por endereço (padrão 1200) |
 | `PORT` | definida pela hospedagem |
 
 As tabelas são criadas automaticamente na primeira execução, já com **Soja** e **Milho** cadastrados (em sacas de 60 kg) e os cargos padrão. Quem já usava a versão anterior é atualizado sozinho: o antigo "admin" vira Administrador e os demais viram Operador.
@@ -67,6 +68,15 @@ Crie uma chave em [platform.claude.com](https://platform.claude.com) e coloque e
 - Só consulta dados: não registra nem altera nada. Ele enxerga apenas o que o cargo de quem pergunta pode ver (categorias, histórico, valores em R$).
 - Cada pessoa pode fazer até 15 perguntas por minuto. Cada pergunta é cobrada pela Anthropic por uso; uma pergunta típica custa poucos centavos de dólar.
 - Se a resposta for recusada por segurança, o servidor tenta automaticamente outro modelo (*fallback*).
+
+### Proteção contra erros de lançamento
+
+- Antes de gravar, o app mostra um **resumo para confirmar** (quantidade em destaque, produto, data, estoque antes e depois). "Corrigir" volta ao formulário sem gravar nada.
+- Enquanto se digita, a quantidade aparece interpretada (ex.: `1.250` = mil duzentos e cinquenta; `12,5` = doze e meio) com o estoque que vai ficar.
+- Saída maior que o estoque é recusada (no celular e de novo no servidor, com trava no banco para dois lançamentos ao mesmo tempo).
+- **Sem lançamento em dobro**: se a internet cair e a pessoa tocar de novo em registrar, o servidor reconhece o reenvio e não grava duas vezes.
+- Data no futuro é recusada; "hoje" é sempre o dia no horário de Brasília, no celular e no servidor.
+- Nada é apagado: lançamentos errados são cancelados com motivo e ficam no histórico e no registro de atividades.
 
 ### Código de barras e leitura da embalagem
 

@@ -4,6 +4,7 @@ if (!process.env.TEST_MYSQL) {
   delete process.env.DB_NAME;
 }
 delete process.env.ANTHROPIC_API_KEY;
+process.env.API_RATE_LIMIT = '100000';
 const test = require('node:test');
 const assert = require('node:assert');
 const { app, db, setAssistantClient, parseNumber } = require('../server/index');
@@ -36,7 +37,7 @@ test.before(async () => {
   await new Promise((r) => { server = app.listen(0, r); });
   base = `http://127.0.0.1:${server.address().port}/api`;
 });
-test.after(() => server.close());
+test.after(async () => { server.close(); await db.close(); });
 
 test('números no padrão brasileiro', () => {
   assert.equal(parseNumber('12,5'), 12.5);
@@ -302,4 +303,66 @@ test('ler embalagem com IA (cliente simulado)', async () => {
   reply.encontrado = true; reply.nome_comercial = 'Y';
   assert.equal((await call('a', 'POST', '/ai/label', { image: big })).status, 200);
   assert.equal((await call('a', 'POST', '/products', { name: 'x'.repeat(300_000), category: 'Outros', unit: 'un' })).status, 413);
+});
+
+test('envio repetido não duplica lançamento', async () => {
+  const p = (await call('a', 'POST', '/products', { name: 'Adubo Repetido', category: 'Fertilizante', unit: 'kg' })).data.id;
+  const body = { type: 'entrada', product_id: p, quantity: '100', date: '2026-01-10', client_ref: 'ref-teste-0001' };
+  const first = await call('a', 'POST', '/movements', body);
+  assert.equal(first.status, 201);
+  const again = await call('a', 'POST', '/movements', body);
+  assert.equal(again.status, 200);
+  assert.equal(again.data.duplicate, true);
+  assert.equal(again.data.id, first.data.id);
+  // vários reenvios simultâneos: só um lançamento
+  const burst = await Promise.all(Array.from({ length: 6 }, () => call('a', 'POST', '/movements', { ...body, client_ref: 'ref-teste-0002' })));
+  assert.equal(new Set(burst.map((r) => r.data.id)).size, 1);
+  assert.equal(burst.filter((r) => r.status === 201).length, 1);
+  const stock = (await call('a', 'GET', '/products')).data.find((x) => x.id === p).stock;
+  assert.equal(stock, 200);
+  // referência inválida é ignorada (lança normalmente, sem deduplicar)
+  assert.equal((await call('a', 'POST', '/movements', { ...body, client_ref: 'x' })).status, 201);
+  assert.equal((await call('a', 'POST', '/movements', { ...body, client_ref: 'x' })).status, 201);
+});
+
+test('consistência: estoque sempre bate com a soma e nunca fica negativo', async () => {
+  const ids = [];
+  for (const [name, unit] of [['Teste Litros', 'L'], ['Teste Sacas', 'sc'], ['Teste Gramas', 'g']]) {
+    ids.push((await call('a', 'POST', '/products', { name, category: 'Outros', unit })).data.id);
+  }
+  // gerador determinístico, para o teste ser repetível
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const expected = new Map(ids.map((id) => [id, 0]));
+  const live = []; // movimentações ativas: { id, product, type, qty }
+  const fmtBR = (n) => n.toFixed(3).replace('.', ',');
+  let rejected = 0;
+  for (let i = 0; i < 400; i++) {
+    const product = ids[Math.floor(rnd() * ids.length)];
+    const action = rnd();
+    if (action < 0.15 && live.length) {
+      const k = Math.floor(rnd() * live.length);
+      const m = live[k];
+      const r = await call('a', 'POST', `/movements/${m.id}/cancel`, { reason: 'teste' });
+      const delta = m.type === 'entrada' ? -m.qty : m.qty;
+      const ok = Math.round((expected.get(m.product) + delta) * 1000) >= 0;
+      assert.equal(r.status, ok ? 200 : 400, `cancelamento ${m.id}`);
+      if (ok) { expected.set(m.product, Math.round((expected.get(m.product) + delta) * 1000) / 1000); live.splice(k, 1); } else rejected++;
+    } else {
+      const type = action < 0.55 ? 'entrada' : 'saida';
+      const qty = Math.round(rnd() * 50000) / 1000 + 0.001; // até 50 com 3 casas
+      const r = await call('a', 'POST', '/movements', { type, product_id: product, quantity: fmtBR(qty), date: '2026-06-15' });
+      const after = Math.round((expected.get(product) + (type === 'entrada' ? qty : -qty)) * 1000) / 1000;
+      assert.equal(r.status, after >= 0 ? 201 : 400, `${type} ${qty}`);
+      if (after >= 0) { expected.set(product, after); live.push({ id: r.data.id, product, type, qty: Math.round(qty * 1000) / 1000 }); } else rejected++;
+    }
+  }
+  assert.ok(rejected > 0, 'o teste deve exercitar recusas');
+  const list = (await call('a', 'GET', '/products')).data;
+  for (const id of ids) {
+    const p = list.find((x) => x.id === id);
+    assert.equal(p.stock, expected.get(id), `estoque de ${p.name}`);
+    assert.ok(p.stock >= 0);
+    assert.equal(Math.round((p.entradas - p.saidas) * 1000) / 1000, p.stock);
+  }
 });

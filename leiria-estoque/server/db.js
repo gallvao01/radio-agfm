@@ -32,6 +32,7 @@ if (useMysql) {
       return { lastInsertRowid: r.insertId, changes: r.affectedRows };
     },
     async exec(sql) { await pool.query(sql); },
+    async close() { await pool.end(); },
     // Em caso de impasse entre transações (deadlock) o MySQL desfaz uma delas; tentamos de novo.
     async transaction(fn) {
       for (let attempt = 1; ; attempt++) {
@@ -204,11 +205,14 @@ async function init() {
   for (const sql of schema()) await driver.exec(sql);
   await addColumn('users', `role_id ${driver.kind === 'mysql' ? 'INT' : 'INTEGER'}`);
   await addColumn('products', `barcode ${driver.kind === 'mysql' ? 'VARCHAR(64)' : 'TEXT'}`);
+  // Identificador do envio gerado no aparelho: evita lançamento em dobro quando a internet cai e a pessoa reenvia.
+  await addColumn('movements', `client_ref ${driver.kind === 'mysql' ? 'VARCHAR(64)' : 'TEXT'}`);
   for (const idx of [
     'CREATE INDEX idx_mov_product ON movements (product_id)',
     'CREATE INDEX idx_mov_date ON movements (date)',
     'CREATE INDEX idx_audit_date ON audit_log (created_at)',
     'CREATE INDEX idx_products_barcode ON products (barcode)',
+    'CREATE UNIQUE INDEX idx_mov_client_ref ON movements (user_id, client_ref)',
   ]) {
     try { await driver.exec(idx); } catch { /* já existe */ }
   }
@@ -267,4 +271,4 @@ async function init() {
   }
 }
 
-module.exports = { init, all, get, run, transaction, kind: () => driver.kind };
+module.exports = { init, all, get, run, transaction, kind: () => driver.kind, close: async () => { if (driver.close) await driver.close(); } };

@@ -104,7 +104,15 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-app.use('/api', rateLimit({ windowMs: 60 * 1000, limit: 300, standardHeaders: 'draft-7', legacyHeaders: false }));
+// Limite geral por endereço de internet. Na fazenda vários celulares saem pelo mesmo Wi-Fi (mesmo endereço),
+// por isso o padrão é folgado; API_RATE_LIMIT ajusta se preciso.
+app.use('/api', rateLimit({
+  windowMs: 60 * 1000,
+  limit: Number(process.env.API_RATE_LIMIT) || 1200,
+  message: { error: 'Muitas requisições seguidas. Aguarde um minuto.' },
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+}));
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -441,24 +449,40 @@ app.post('/api/movements', wrap(async (req, res) => {
   if (unitPrice !== null && (!Number.isFinite(unitPrice) || unitPrice < 0)) throw new HttpError(400, 'Valor unitário inválido.');
   if (!isDate(date)) throw new HttpError(400, 'Data inválida.');
   if (date > localDate()) throw new HttpError(400, 'A data não pode ser no futuro.');
+  const clientRef = typeof b.client_ref === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(b.client_ref) ? b.client_ref : null;
+  const findSent = async (q) => (clientRef
+    ? q.get('SELECT id FROM movements WHERE user_id = ? AND client_ref = ?', [req.user.id, clientRef]) : null);
 
-  const result = await db.transaction(async (tx) => {
-    const product = await tx.get(`SELECT id, name, unit, category, active FROM products WHERE id = ?${lockSuffix()}`, [productId]);
-    if (!product || !product.active || !catAllowed(req.user, product.category)) throw new HttpError(400, 'Produto não encontrado ou inativo.');
-    if (type === 'saida') {
-      const stock = await lockedStock(tx, productId);
-      if (quantity > stock + 1e-9) {
-        throw new HttpError(400, `Estoque insuficiente de ${product.name}: há ${stock.toLocaleString('pt-BR')} ${product.unit}.`);
+  // Reenvio do mesmo lançamento (internet caiu antes da resposta): devolve o que já foi gravado.
+  const already = await findSent(db);
+  if (already) { res.json({ id: already.id, duplicate: true }); return; }
+
+  let result;
+  try {
+    result = await db.transaction(async (tx) => {
+      const product = await tx.get(`SELECT id, name, unit, category, active FROM products WHERE id = ?${lockSuffix()}`, [productId]);
+      if (!product || !product.active || !catAllowed(req.user, product.category)) throw new HttpError(400, 'Produto não encontrado ou inativo.');
+      if (type === 'saida') {
+        const stock = await lockedStock(tx, productId);
+        if (quantity > stock + 1e-9) {
+          throw new HttpError(400, `Estoque insuficiente de ${product.name}: há ${stock.toLocaleString('pt-BR')} ${product.unit}.`);
+        }
       }
-    }
-    const r = await tx.run(
-      `INSERT INTO movements (product_id, type, quantity, unit_price, date, counterpart, field, lot, invoice, notes, user_id, canceled, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-      [productId, type, round3(quantity), unitPrice, date, optStr(b.counterpart, 150), type === 'saida' ? optStr(b.field, 100) : null,
-        optStr(b.lot, 80), optStr(b.invoice, 80), optStr(b.notes, 2000), req.user.id, nowIso()]
-    );
-    return { id: r.lastInsertRowid, product };
-  });
+      const r = await tx.run(
+        `INSERT INTO movements (product_id, type, quantity, unit_price, date, counterpart, field, lot, invoice, notes, user_id, canceled, created_at, client_ref)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        [productId, type, round3(quantity), unitPrice, date, optStr(b.counterpart, 150), type === 'saida' ? optStr(b.field, 100) : null,
+          optStr(b.lot, 80), optStr(b.invoice, 80), optStr(b.notes, 2000), req.user.id, nowIso(), clientRef]
+      );
+      return { id: r.lastInsertRowid, product };
+    });
+  } catch (err) {
+    // Dois envios iguais ao mesmo tempo: o segundo bate no índice único e devolve o primeiro.
+    const dup = err && (err.code === 'ER_DUP_ENTRY' || /UNIQUE constraint failed/i.test(err.message || ''));
+    const first = dup ? await findSent(db) : null;
+    if (first) { res.json({ id: first.id, duplicate: true }); return; }
+    throw err;
+  }
   await audit(req, type === 'entrada' ? 'entrada.registrada' : 'saida.registrada',
     `#${result.id} ${round3(quantity).toLocaleString('pt-BR')} ${result.product.unit} de ${result.product.name} em ${brDate(date)}`);
   res.status(201).json({ id: result.id });

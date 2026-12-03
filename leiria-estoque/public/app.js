@@ -4,12 +4,17 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n, max = 3) => Number(n || 0).toLocaleString('pt-BR', { maximumFractionDigits: max });
+const plural = (n, one, many) => `${fmt(n)} ${Number(n) === 1 ? one : many}`;
 const money = (n) => (n == null ? '—' : Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
 const fmtDate = (s) => (s ? s.slice(0, 10).split('-').reverse().join('/') : '—');
 const fmtDateTime = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 const localISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const today = () => localISO(new Date());
+// "Hoje" no horário de Brasília, o mesmo do servidor; assim um celular em outro fuso não erra a data perto da meia-noite.
+const today = () => {
+  try { return new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }); } catch { return localISO(new Date()); }
+};
 const UNIT_NAME = { L: 'Litros (L)', mL: 'Mililitros (mL)', kg: 'Quilos (kg)', g: 'Gramas (g)', sc: 'Sacas de 60 kg (sc)', t: 'Toneladas (t)', un: 'Unidades (un)' };
+const CAM_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg>';
 const MONTHS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 const ACTIONS = {
   login: 'Entrou no sistema', 'login.falhou': 'Tentativa de login falhou', 'senha.trocada': 'Trocou a senha',
@@ -63,6 +68,34 @@ function toast(msg, isError = false) {
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.hidden = true; }, isError ? 5000 : 2800);
+}
+
+// Mesma regra do servidor: vírgula é decimal; "1.250" (grupos de 3) é mil duzentos e cinquenta.
+function parseQty(v) {
+  const t = String(v ?? '').trim().replace(/\s/g, '');
+  if (!t) return NaN;
+  let n;
+  if (t.includes(',')) n = t.replace(/\./g, '').replace(',', '.');
+  else if (/^-?[1-9]\d{0,2}(\.\d{3})+$/.test(t)) n = t.replace(/\./g, '');
+  else n = t;
+  return /^-?\d+(\.\d+)?$/.test(n) ? Number(n) : NaN;
+}
+const newRef = () => (window.crypto?.randomUUID ? crypto.randomUUID() : `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`);
+
+// Janela de confirmação: resolve true só quando a pessoa confirma.
+function confirmDialog({ title, html, ok = 'Confirmar', danger = false }) {
+  const dlg = $('#dlg-confirm');
+  $('#confirm-title').textContent = title;
+  $('#confirm-body').innerHTML = html;
+  const btn = $('#confirm-ok');
+  btn.textContent = ok;
+  btn.className = `btn ${danger ? 'danger' : 'primary'}`;
+  dlg.returnValue = '';
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => resolve(dlg.returnValue === 'yes'), { once: true });
+    dlg.showModal();
+    btn.focus();
+  });
 }
 
 function formError(form, msg) {
@@ -240,9 +273,9 @@ async function renderDashboard(main) {
     </div>
     <div class="kpis">
       ${grains}
-      ${state.me.categories.includes('Defensivo') ? `<div class="kpi"><div class="label">Defensivos cadastrados</div><div class="value">${d.counts.defensivos}</div><div class="sub">${d.counts.products} produtos no total</div></div>` : ''}
-      <div class="kpi ${d.lowStock.length ? 'warn' : ''}"><div class="label">Estoque baixo</div><div class="value">${d.lowStock.length}</div><div class="sub">${d.lowStock.length ? 'precisam de reposição' : 'tudo acima do mínimo'}</div></div>
-      <div class="kpi"><div class="label">Últimos 30 dias</div><div class="value">${d.counts.entradas30 + d.counts.saidas30}</div><div class="sub">${d.counts.entradas30} entradas · ${d.counts.saidas30} saídas</div></div>
+      ${state.me.categories.includes('Defensivo') ? `<div class="kpi"><div class="label">Defensivos cadastrados</div><div class="value">${d.counts.defensivos}</div><div class="sub">${plural(d.counts.products, 'produto', 'produtos')} no total</div></div>` : ''}
+      <div class="kpi ${d.lowStock.length ? 'warn' : ''}"><div class="label">Estoque baixo</div><div class="value">${d.lowStock.length}</div><div class="sub">${d.lowStock.length ? (d.lowStock.length === 1 ? 'precisa de reposição' : 'precisam de reposição') : 'tudo acima do mínimo'}</div></div>
+      <div class="kpi"><div class="label">Últimos 30 dias</div><div class="value">${d.counts.entradas30 + d.counts.saidas30}</div><div class="sub">${plural(d.counts.entradas30, 'entrada', 'entradas')} · ${plural(d.counts.saidas30, 'saída', 'saídas')}</div></div>
     </div>
 
     <div class="cards">
@@ -339,11 +372,11 @@ async function renderMovement(main, params) {
         <label>Produto *
           <select name="product_id" required><option value="">Selecione…</option>${options}</select>
         </label>
-        <button type="button" class="btn" id="mov-scan" aria-label="Escanear código de barras do produto">📷</button>
+        <button type="button" class="btn" id="mov-scan" aria-label="Escanear código de barras do produto">${CAM_ICON}</button>
       </div>
       <div id="stock-hint" class="stock-hint" hidden></div>
       <div class="grid2">
-        <label>Quantidade *<div class="qty-wrap"><input name="quantity" inputmode="decimal" required placeholder="0" autocomplete="off"><span class="unit" id="qty-unit"></span></div></label>
+        <label>Quantidade *<div class="qty-wrap"><input name="quantity" inputmode="decimal" required placeholder="0" autocomplete="off"><span class="unit" id="qty-unit"></span></div><span id="qty-preview" class="qty-preview" aria-live="polite"></span></label>
         <label>Data *<input name="date" type="date" required value="${today()}" max="${today()}"></label>
         <label><span id="cp-label">Fornecedor</span><input name="counterpart" maxlength="150"></label>
         <label id="field-wrap">Talhão / área<input name="field" maxlength="100" placeholder="Ex.: Talhão 3"></label>
@@ -357,6 +390,23 @@ async function renderMovement(main, params) {
     </form>`;
 
   const form = $('#mov-form');
+  let ref = newRef(); // muda a cada alteração; reenvio idêntico usa o mesmo e o servidor não duplica
+  form.addEventListener('input', () => { ref = newRef(); updatePreview(); });
+  form.date.addEventListener('focus', () => { form.date.max = today(); }); // página aberta de um dia para o outro
+  const current = () => state.products.find((x) => String(x.id) === form.product_id.value);
+  const updatePreview = () => {
+    const el = $('#qty-preview');
+    const p = current();
+    const raw = form.quantity.value.trim();
+    const q = parseQty(raw);
+    el.className = 'qty-preview';
+    if (!raw) { el.textContent = ''; return; }
+    if (!Number.isFinite(q) || q <= 0) { el.textContent = 'Número inválido. Use vírgula para decimais: 12,5'; el.classList.add('bad'); return; }
+    if (!p) { el.textContent = `= ${fmt(q)}`; return; }
+    const after = Math.round((Number(p.stock) + (type === 'entrada' ? q : -q)) * 1000) / 1000;
+    if (after < 0) { el.textContent = `= ${fmt(q)} ${p.unit} — maior que o estoque (${fmt(p.stock)} ${p.unit})`; el.classList.add('bad'); return; }
+    el.innerHTML = `= <strong>${fmt(q)} ${esc(p.unit)}</strong> · estoque fica <strong>${fmt(after)} ${esc(p.unit)}</strong>`;
+  };
   const setType = (t) => {
     type = t;
     form.querySelectorAll('.type-switch button').forEach((b) => b.classList.toggle('on', b.dataset.type === t));
@@ -364,7 +414,9 @@ async function renderMovement(main, params) {
     form.counterpart.placeholder = t === 'entrada' ? 'Ex.: Revenda X, Colheita própria' : 'Ex.: Trading Y, Aplicação';
     $('#field-wrap').hidden = t === 'entrada';
     form.querySelector('button[type=submit]').textContent = t === 'entrada' ? 'Registrar entrada' : 'Registrar saída';
+    ref = newRef();
     updateHint();
+    updatePreview();
   };
   const updateHint = () => {
     const p = state.products.find((x) => String(x.id) === form.product_id.value);
@@ -385,6 +437,8 @@ async function renderMovement(main, params) {
       if (!state.products.some((x) => x.id === p.id)) throw new Error(`O produto "${p.name}" está inativo.`);
       form.product_id.value = p.id;
       updateHint();
+      updatePreview();
+      ref = newRef();
       toast(`${p.name} selecionado.`);
       form.quantity.focus();
     } catch (e) {
@@ -396,17 +450,51 @@ async function renderMovement(main, params) {
   if (preselect) form.product_id.value = preselect;
   setType(type);
 
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!form.product_id.value) { formError(form, 'Escolha o produto.'); return; }
+    const btn = form.querySelector('button[type=submit]');
+    if (btn.disabled) return;
+    formError(form, '');
+    const p = current();
+    if (!p) { formError(form, 'Escolha o produto.'); return; }
+    const q = parseQty(form.quantity.value);
     if (!form.quantity.value.trim()) { formError(form, 'Informe a quantidade.'); form.quantity.focus(); return; }
+    if (!Number.isFinite(q) || q <= 0) { formError(form, 'Quantidade inválida. Use vírgula para decimais, por exemplo 12,5.'); form.quantity.focus(); return; }
+    if (!form.date.value || form.date.value > today()) { formError(form, 'Confira a data: ela não pode ficar vazia nem ser no futuro.'); return; }
+    const after = Math.round((Number(p.stock) + (type === 'entrada' ? q : -q)) * 1000) / 1000;
+    if (after < 0) { formError(form, `Estoque insuficiente: há ${fmt(p.stock)} ${p.unit} de ${p.name}.`); return; }
+    const price = form.unit_price && form.unit_price.value.trim() ? parseQty(form.unit_price.value) : null;
+    if (price !== null && (!Number.isFinite(price) || price < 0)) { formError(form, 'Valor unitário inválido.'); return; }
+    const isIn = type === 'entrada';
+    const row = (k, v) => (v ? `<div class="cf-row"><span>${k}</span><strong>${v}</strong></div>` : '');
+    const ok = await confirmDialog({
+      title: isIn ? 'Confirmar entrada' : 'Confirmar saída',
+      ok: isIn ? 'Confirmar entrada' : 'Confirmar saída',
+      html: `<div class="cf-big ${type}">${isIn ? '+' : '−'}${fmt(q)} <small>${esc(p.unit)}</small></div>
+        <div class="cf-list">
+          ${row('Produto', esc(p.name))}
+          ${row('Data', fmtDate(form.date.value))}
+          ${row(isIn ? 'Fornecedor / origem' : 'Destino', esc(form.counterpart.value.trim()))}
+          ${!isIn ? row('Talhão / área', esc(form.field.value.trim())) : ''}
+          ${row('Nota fiscal', esc(form.invoice.value.trim()))}
+          ${row('Lote', esc(form.lot.value.trim()))}
+          ${price !== null ? row('Valor unitário', money(price)) : ''}
+          ${row('Estoque agora', `${fmt(p.stock)} ${esc(p.unit)}`)}
+          ${row('Estoque depois', `${fmt(after)} ${esc(p.unit)}`)}
+        </div>
+        ${after <= Number(p.min_stock || 0) && !isIn && Number(p.min_stock) > 0 ? '<p class="cf-warn">Depois desta saída o produto fica abaixo do estoque mínimo.</p>' : ''}`,
+    });
+    if (!ok) { form.quantity.focus(); return; }
     const body = Object.fromEntries(new FormData(form));
     body.type = type;
+    body.client_ref = ref;
     if (type === 'entrada') delete body.field;
     submitting(form, async () => {
-      await api('/movements', { method: 'POST', body });
-      const p = state.products.find((x) => String(x.id) === body.product_id);
-      toast(`${type === 'entrada' ? 'Entrada' : 'Saída'} de ${body.quantity} ${p?.unit || ''} de ${p?.name || 'produto'} registrada.`);
+      const r = await api('/movements', { method: 'POST', body });
+      ref = newRef();
+      toast(r.duplicate
+        ? 'Este lançamento já estava gravado; o envio repetido foi ignorado.'
+        : `${isIn ? 'Entrada' : 'Saída'} de ${fmt(q)} ${p.unit} de ${p.name} registrada.`);
       await loadProducts();
       const keepDate = form.date.value;
       const keepProduct = form.product_id.value;
@@ -414,6 +502,7 @@ async function renderMovement(main, params) {
       form.date.value = keepDate;
       form.product_id.value = keepProduct;
       updateHint();
+      updatePreview();
       form.quantity.focus();
     });
   });
@@ -427,7 +516,7 @@ async function renderStock(main, params) {
     ${mobileUserBar()}
     <div class="page-head">
       <div><h1>Estoque</h1><p class="muted">Produtos cadastrados e saldo atual.</p></div>
-      <div><button class="btn" id="btn-scan-stock">📷 Escanear código</button> ${can('produtos.gerenciar') ? '<button class="btn primary" id="btn-new-product">+ Novo produto</button>' : ''}</div>
+      <div><button class="btn" id="btn-scan-stock">${CAM_ICON} Escanear código</button> ${can('produtos.gerenciar') ? '<button class="btn primary" id="btn-new-product">+ Novo produto</button>' : ''}</div>
     </div>
     <div class="card">
       <div class="filters">
