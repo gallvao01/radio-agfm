@@ -234,7 +234,7 @@ function route() {
 window.addEventListener('hashchange', route);
 
 function mobileUserBar() {
-  return `<div class="mobile-user"><span class="who">${esc(state.me.name)} · ${esc(state.me.roleName)}</span><button class="link" data-act="pwd">Trocar senha</button><button class="link" data-act="logout">Sair</button></div>`;
+  return `<div class="mobile-user"><img src="logo.webp" alt="Fazenda Leiria" class="mobile-logo" width="900" height="462"><span class="who">${esc(state.me.name)} · ${esc(state.me.roleName)}</span><button class="link" data-act="pwd">Trocar senha</button><button class="link" data-act="logout">Sair</button></div>`;
 }
 document.addEventListener('click', (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
@@ -999,8 +999,8 @@ function docShell({ title, code, wide, meta, scope, summary, sections, notes, ba
     <article class="doc ${wide ? 'wide' : ''}">
       <header class="doc-head">
         <div class="doc-brand">
-          <img src="icon.svg" alt="" width="38" height="38">
-          <div><div class="doc-farm">Fazenda Leiria</div><div class="doc-sys">Controle de Estoque</div></div>
+          <img src="logo.webp" alt="Fazenda Leiria" width="900" height="462">
+          <div class="doc-sys">Controle de Estoque</div>
         </div>
         <dl class="doc-meta">
           <div><dt>Documento</dt><dd>${esc(code)}</dd></div>

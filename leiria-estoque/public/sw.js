@@ -1,8 +1,8 @@
 // Service worker do app: permite instalar na tela inicial do celular e abre a
 // tela do app mesmo com sinal fraco. Sempre busca a versão nova na rede
 // primeiro; dados (/api) nunca ficam guardados no aparelho.
-const CACHE = 'leiria-v2';
-const SHELL = ['/', '/index.html', '/app.js', '/style.css', '/icon.svg', '/manifest.webmanifest', '/vendor/zxing.min.js', '/vendor/inter.woff2'];
+const CACHE = 'leiria-v3';
+const SHELL = ['/', '/index.html', '/app.js', '/style.css', '/icon.svg', '/logo.webp', '/manifest.webmanifest', '/vendor/zxing.min.js', '/vendor/inter.woff2'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}));
