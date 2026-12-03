@@ -272,6 +272,7 @@ body.ai-open .ai-fab { display: none; }
 }
 .ai-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); background: var(--primary-soft); }
 .ai-head strong { display: block; }
+.head-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ai-head-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .nowrap { white-space: nowrap; }
 .icon-btn { border: 0; background: none; color: var(--text); font-size: 1.1rem; cursor: pointer; padding: 4px 8px; border-radius: 6px; }

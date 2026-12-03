@@ -14,13 +14,14 @@ const today = () => {
   try { return new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }); } catch { return localISO(new Date()); }
 };
 const UNIT_NAME = { L: 'Litros (L)', mL: 'Mililitros (mL)', kg: 'Quilos (kg)', g: 'Gramas (g)', sc: 'Sacas de 60 kg (sc)', t: 'Toneladas (t)', un: 'Unidades (un)' };
+const XLS_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13l4 5M13 13l-4 5"/></svg>';
 const CAM_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg>';
 const MONTHS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 const ACTIONS = {
   login: 'Entrou no sistema', 'login.falhou': 'Tentativa de login falhou', 'senha.trocada': 'Trocou a senha',
   'produto.criado': 'Cadastrou produto', 'produto.editado': 'Editou produto',
   'entrada.registrada': 'Registrou entrada', 'saida.registrada': 'Registrou saída', 'movimentacao.cancelada': 'Cancelou movimentação',
-  'historico.exportado': 'Exportou histórico', 'atividades.exportadas': 'Exportou atividades', 'backup.baixado': 'Baixou backup', 'ia.pergunta': 'Perguntou à IA', 'ia.embalagem': 'Leu embalagem com IA',
+  'historico.exportado': 'Exportou histórico', 'atividades.exportadas': 'Exportou atividades', 'relatorio.estoque': 'Baixou relatório de estoque', 'backup.baixado': 'Baixou backup', 'ia.pergunta': 'Perguntou à IA', 'ia.embalagem': 'Leu embalagem com IA',
   'usuario.criado': 'Criou usuário', 'usuario.editado': 'Editou usuário',
   'cargo.criado': 'Criou cargo', 'cargo.editado': 'Editou cargo', 'cargo.excluido': 'Excluiu cargo',
 };
@@ -263,6 +264,7 @@ async function renderDashboard(main) {
   const actions = [
     can('mov.entrada') ? '<a class="btn primary" href="#/movimentar?tipo=entrada">+ Entrada</a>' : '',
     can('mov.saida') ? '<a class="btn" href="#/movimentar?tipo=saida">− Saída</a>' : '',
+    can('estoque.ver') ? `<a class="btn" href="/api/relatorios/estoque.xlsx" download title="Planilha Excel pronta para imprimir em A4">${XLS_ICON} Relatório</a>` : '',
   ].join(' ');
 
   main.innerHTML = `
@@ -516,7 +518,7 @@ async function renderStock(main, params) {
     ${mobileUserBar()}
     <div class="page-head">
       <div><h1>Estoque</h1><p class="muted">Produtos cadastrados e saldo atual.</p></div>
-      <div><button class="btn" id="btn-scan-stock">${CAM_ICON} Escanear código</button> ${can('produtos.gerenciar') ? '<button class="btn primary" id="btn-new-product">+ Novo produto</button>' : ''}</div>
+      <div class="head-actions"><button class="btn" id="btn-scan-stock">${CAM_ICON} Escanear código</button> <a class="btn" href="/api/relatorios/estoque.xlsx" download>${XLS_ICON} Baixar planilha</a> ${can('produtos.gerenciar') ? '<button class="btn primary" id="btn-new-product">+ Novo produto</button>' : ''}</div>
     </div>
     <div class="card">
       <div class="filters">
@@ -890,7 +892,7 @@ async function renderHistory(main, params) {
     ${mobileUserBar()}
     <div class="page-head">
       <div><h1>Histórico</h1><p class="muted">Todas as entradas e saídas registradas.</p></div>
-      <div>${can('historico.exportar') ? '<a class="btn" id="btn-csv" href="#">Exportar planilha (CSV)</a>' : ''}</div>
+      <div>${can('historico.exportar') ? `<a class="btn" id="btn-csv" href="#" download>${XLS_ICON} Baixar planilha</a>` : ''}</div>
     </div>
     <div class="card">
       <details class="filter-box"${isPhone() ? '' : ' open'}><summary>Filtros</summary>
@@ -927,7 +929,7 @@ async function renderHistory(main, params) {
       $('#hist-summary').innerHTML = rows.length >= 1000 ? '<p>Mostrando as 1000 mais recentes. Use os filtros ou exporte a planilha para ver tudo.</p>' : '';
     }
     const csv = $('#btn-csv');
-    if (csv) csv.href = `/api/movements.csv?${qs()}`;
+    if (csv) csv.href = `/api/movements.xlsx?${qs()}`;
   };
   form.addEventListener('change', () => draw().catch((e) => toast(e.message, true)));
   $('#hist-list').addEventListener('click', (e) => {
@@ -1149,7 +1151,7 @@ async function renderAudit(body, params) {
     <div class="card">
       <div class="card-head audit-head">
         <div><h2>Rastreio de atividades</h2><p class="small muted">Quem fez cada alteração no estoque, nos produtos e nos acessos, quando e de qual aparelho. Os registros não podem ser apagados nem editados.</p></div>
-        <a class="btn" id="audit-csv" href="#">Exportar planilha</a>
+        <a class="btn" id="audit-csv" href="#" download>${XLS_ICON} Baixar planilha</a>
       </div>
       <details class="filter-box"${isPhone() ? '' : ' open'}><summary>Filtros</summary>
       <form class="filters" id="audit-filters">
@@ -1183,7 +1185,7 @@ async function renderAudit(body, params) {
     const mine = ++seq;
     const rows = await api(`/audit?${qs()}`);
     if (mine !== seq) return;
-    $('#audit-csv').href = `/api/audit.csv?${qs()}`;
+    $('#audit-csv').href = `/api/audit.xlsx?${qs()}`;
     const who = new Set(rows.map((r) => r.user_name).filter(Boolean));
     const prod = products.find((x) => String(x.id) === form.product_id.value);
     $('#audit-summary').textContent = rows.length

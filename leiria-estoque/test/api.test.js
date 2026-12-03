@@ -398,3 +398,61 @@ test('rastreio: quem alterou estoque e produtos', async () => {
   assert.equal((await call('pedro', 'GET', '/audit')).status, 403);
   assert.equal((await call('pedro', 'GET', '/audit.csv')).status, 403);
 });
+
+test('planilhas Excel: estoque, histórico e rastreio', async () => {
+  const ExcelJS = require('exceljs');
+  const load = async (user, path) => {
+    const r = await fetch(base + path, { headers: { Cookie: jar[user] } });
+    if (r.status !== 200) return { status: r.status };
+    assert.match(r.headers.get('content-type'), /spreadsheetml/);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(await r.arrayBuffer()));
+    return { status: 200, wb };
+  };
+  const rowsOf = (ws) => {
+    const out = [];
+    const head = ws.getRow(5).values;
+    ws.eachRow((row, n) => { if (n > 5) out.push(Object.fromEntries(head.map((h, i) => [h, row.getCell(i).value]).filter(([h]) => h))); });
+    return out;
+  };
+
+  const est = await load('a', '/relatorios/estoque.xlsx');
+  assert.equal(est.status, 200);
+  assert.deepEqual(est.wb.worksheets.map((w) => w.name), ['Resumo', 'Estoque', 'Movimentações 90 dias', 'Totais 90 dias']);
+  const sheet = est.wb.getWorksheet('Estoque');
+  assert.equal(sheet.pageSetup.paperSize, 9); // A4
+  assert.equal(sheet.pageSetup.fitToWidth, 1);
+  assert.equal(sheet.getCell('A1').value, 'FAZENDA LEIRIA');
+  const api = (await call('a', 'GET', '/products')).data;
+  const rows = rowsOf(sheet);
+  assert.equal(rows.length, api.length);
+  for (const p of api) {
+    const r = rows.find((x) => x.Produto === p.name);
+    assert.ok(r, p.name);
+    assert.equal(r.Estoque, p.stock, `estoque de ${p.name} na planilha`);
+  }
+
+  // cargo limitado a grãos só vê grãos
+  const ped = await load('pedro', '/relatorios/estoque.xlsx');
+  assert.equal(ped.status, 200);
+  assert.ok(rowsOf(ped.wb.getWorksheet('Estoque')).every((r) => r.Categoria === 'Grão'));
+
+  const hist = await load('a', '/movements.xlsx?canceled=1');
+  assert.equal(hist.status, 200);
+  const hrows = rowsOf(hist.wb.getWorksheet('Movimentações')).filter((r) => r.Data instanceof Date);
+  const all = (await call('a', 'GET', '/movements?limit=2000&canceled=1')).data;
+  assert.equal(hrows.length, all.length);
+  assert.ok(hrows.some((r) => String(r['Situação']).startsWith('Cancelada')));
+  assert.equal((await load('pedro', '/movements.xlsx')).status, 403);
+
+  const aud = await load('a', '/audit.xlsx?action=estoque');
+  assert.equal(aud.status, 200);
+  assert.ok(rowsOf(aud.wb.getWorksheet('Rastreio')).length > 0);
+  assert.equal((await load('pedro', '/audit.xlsx')).status, 403);
+  // texto que parece fórmula fica como texto (não vira fórmula)
+  const evil = (await call('a', 'POST', '/products', { name: '=HYPERLINK("x")', category: 'Outros', unit: 'un' })).data.id;
+  assert.ok(evil);
+  const est2 = await load('a', '/relatorios/estoque.xlsx');
+  const cell = rowsOf(est2.wb.getWorksheet('Estoque')).find((r) => String(r.Produto).includes('HYPERLINK'));
+  assert.equal(cell.Produto, '=HYPERLINK("x")');
+});
