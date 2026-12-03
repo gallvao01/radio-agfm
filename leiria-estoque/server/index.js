@@ -7,7 +7,6 @@ const bcrypt = require('bcryptjs');
 const db = require('./db');
 const { PERMISSIONS, cleanPermissions } = require('./permissions');
 const ai = require('./ai');
-const { Report } = require('./xlsx');
 
 const CATEGORIES = ['Defensivo', 'Grão', 'Fertilizante', 'Semente', 'Combustível', 'Outros'];
 const UNITS = ['L', 'mL', 'kg', 'g', 'sc', 't', 'un'];
@@ -444,180 +443,6 @@ app.get('/api/movements.csv', require_('historico.exportar'), wrap(async (req, r
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="movimentacoes-leiria-${localDate()}.csv"`);
   res.send(`﻿${header.join(';')}\n${lines.join('\n')}\n`);
-}));
-
-// ---------- planilhas Excel (impressão em A4 e leitura no celular) ----------
-const fileDate = () => localDate().split('-').reverse().join('-');
-const brDateTime = () => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
-
-function movementColumns(showValues) {
-  return [
-    { header: 'Data', key: 'date', type: 'date', width: 11.5, align: 'center' },
-    { header: 'Tipo', key: 'tipo', width: 9, toneKey: 'tipoTone', align: 'center' },
-    { header: 'Produto', key: 'product_name', width: 26, bold: true },
-    { header: 'Categoria', key: 'category', width: 12 },
-    { header: 'Quantidade', key: 'qty', type: 'qty', width: 12 },
-    { header: 'Un.', key: 'unit', width: 5, align: 'center' },
-    { header: 'Origem / destino', key: 'counterpart', width: 20 },
-    { header: 'Talhão', key: 'field', width: 13 },
-    { header: 'Nota fiscal', key: 'invoice', width: 12 },
-    { header: 'Lote', key: 'lot', width: 11 },
-    ...(showValues ? [
-      { header: 'Valor unit.', key: 'unit_price', type: 'money', width: 12 },
-      { header: 'Valor total', key: 'total', type: 'money', width: 13 },
-    ] : []),
-    { header: 'Lançado por', key: 'user_name', width: 15 },
-    { header: 'Situação', key: 'situacao', width: 18, toneKey: 'situacaoTone' },
-    { header: 'Observações', key: 'notes', width: 24 },
-  ];
-}
-function movementRow(r) {
-  const q = Number(r.quantity);
-  return {
-    ...r,
-    tipo: r.type === 'entrada' ? 'Entrada' : 'Saída',
-    tipoTone: r.canceled ? null : r.type,
-    qty: r.type === 'saida' ? -q : q,
-    total: r.unit_price == null ? null : Math.round(Number(r.unit_price) * q * 100) / 100,
-    situacao: r.canceled ? `Cancelada${r.cancel_reason ? `: ${r.cancel_reason}` : ''}${r.canceled_by_name ? ` (por ${r.canceled_by_name})` : ''}` : 'Válida',
-    situacaoTone: r.canceled ? 'danger' : null,
-    _strike: !!r.canceled,
-  };
-}
-// Totais por produto no período (só lançamentos válidos).
-function periodTotals(rows) {
-  const m = new Map();
-  for (const r of rows) {
-    if (r.canceled) continue;
-    const k = r.product_id;
-    const t = m.get(k) || { product_name: r.product_name, category: r.category, unit: r.unit, entradas: 0, saidas: 0, n: 0 };
-    t[r.type === 'entrada' ? 'entradas' : 'saidas'] += Number(r.quantity);
-    t.n++;
-    m.set(k, t);
-  }
-  return [...m.values()].map((t) => ({ ...t, entradas: round3(t.entradas), saidas: round3(t.saidas), saldo: round3(t.entradas - t.saidas) }))
-    .sort((a, b) => a.category.localeCompare(b.category) || a.product_name.localeCompare(b.product_name));
-}
-const TOTALS_COLUMNS = [
-  { header: 'Produto', key: 'product_name', width: 30, bold: true },
-  { header: 'Categoria', key: 'category', width: 14 },
-  { header: 'Un.', key: 'unit', width: 6, align: 'center' },
-  { header: 'Lançamentos', key: 'n', type: 'int', width: 12 },
-  { header: 'Entradas', key: 'entradas', type: 'qty', width: 14 },
-  { header: 'Saídas', key: 'saidas', type: 'qty', width: 14 },
-  { header: 'Entradas − saídas', key: 'saldo', type: 'qty', width: 16 },
-];
-
-function describeMovementFilters(q, products) {
-  const parts = [];
-  const prod = q.product_id && products.find((p) => String(p.id) === String(q.product_id));
-  if (prod) parts.push(`produto ${prod.name}`);
-  if (q.category) parts.push(`categoria ${q.category}`);
-  if (q.type === 'entrada') parts.push('só entradas');
-  if (q.type === 'saida') parts.push('só saídas');
-  if (isDate(q.from) || isDate(q.to)) parts.push(`período ${isDate(q.from) ? brDate(q.from) : 'início'} a ${isDate(q.to) ? brDate(q.to) : 'hoje'}`);
-  if (q.canceled === '1') parts.push('inclui canceladas');
-  return parts.length ? `Filtros: ${parts.join(', ')}` : 'Todos os lançamentos';
-}
-
-// Relatório completo de estoque: resumo, posição por produto e movimentações dos últimos 90 dias.
-app.get('/api/relatorios/estoque.xlsx', require_('estoque.ver'), wrap(async (req, res) => {
-  const products = await productsWithStock(req.user);
-  const rep = new Report({ generatedBy: req.user.name });
-  const situacao = (p) => (p.stock <= 0 ? ['Zerado', 'danger'] : p.low ? ['Abaixo do mínimo', 'warn'] : ['OK', 'ok']);
-  const grains = products.filter((p) => p.category === 'Grão');
-  const low = products.filter((p) => p.low || p.stock <= 0);
-  const since30 = localDate(-30);
-  const c = catClause(req.user);
-  const counts = await db.get(
-    `SELECT SUM(CASE WHEN m.type = 'entrada' THEN 1 ELSE 0 END) AS entradas, SUM(CASE WHEN m.type = 'saida' THEN 1 ELSE 0 END) AS saidas
-       FROM movements m JOIN products p ON p.id = m.product_id WHERE m.canceled = 0 AND m.date >= ?${c.sql ? ` AND ${c.sql}` : ''}`,
-    [since30, ...c.params],
-  );
-  rep.summary('Resumo', {
-    title: `Relatório de estoque — posição em ${brDate(localDate())}`,
-    items: [
-      ...grains.map((g) => ({ label: `${g.name} em estoque`, value: g.stock, unit: g.unit })),
-      { label: 'Produtos ativos', value: products.length },
-      { label: 'Abaixo do mínimo', value: products.filter((p) => p.low && p.stock > 0).length, tone: products.some((p) => p.low && p.stock > 0) ? 'warn' : null },
-      { label: 'Zerados', value: products.filter((p) => p.stock <= 0).length, tone: products.some((p) => p.stock <= 0) ? 'danger' : null },
-      { label: 'Entradas nos últimos 30 dias', value: Number(counts?.entradas || 0) },
-      { label: 'Saídas nos últimos 30 dias', value: Number(counts?.saidas || 0) },
-    ],
-    tables: [{
-      title: 'Precisam de atenção (zerados ou abaixo do mínimo)',
-      empty: 'Todos os produtos estão acima do mínimo.',
-      columns: [{ header: 'Produto', key: 'name' }, { header: 'Estoque', key: 'stock', type: 'qty' }, { header: 'Mínimo', key: 'min_stock', type: 'qty' }, { header: 'Unidade', key: 'unit' }],
-      rows: low.map((p) => ({ ...p, _tone: p.stock <= 0 ? 'danger' : 'warn' })),
-    }],
-  });
-  rep.sheet('Estoque', {
-    title: `Posição do estoque em ${brDate(localDate())}`,
-    subtitle: `${products.length} produtos ativos`,
-    note: 'Estoque = entradas − saídas válidas (lançamentos cancelados não contam). Linhas em amarelo estão abaixo do mínimo; em vermelho, zeradas.',
-    columns: [
-      { header: 'Produto', key: 'name', width: 28, bold: true },
-      { header: 'Categoria', key: 'category', width: 12 },
-      { header: 'Tipo / classe', key: 'subtype', width: 15 },
-      { header: 'Princípio ativo', key: 'active_ingredient', width: 20 },
-      { header: 'Fabricante', key: 'manufacturer', width: 16 },
-      { header: 'Estoque', key: 'stock', type: 'qty', width: 12, bold: true },
-      { header: 'Un.', key: 'unit', width: 5, align: 'center' },
-      { header: 'Mínimo', key: 'min_stock', type: 'qty', width: 10 },
-      { header: 'Situação', key: 'situacao', width: 15, toneKey: 'situacaoTone' },
-      { header: 'Total entradas', key: 'entradas', type: 'qty', width: 12 },
-      { header: 'Total saídas', key: 'saidas', type: 'qty', width: 12 },
-      { header: 'Última mov.', key: 'lastDate', type: 'date', width: 11.5, align: 'center' },
-      { header: 'Código de barras', key: 'barcode', width: 15 },
-    ],
-    rows: products.map((p) => { const [t, tone] = situacao(p); return { ...p, situacao: t, situacaoTone: tone }; }),
-  });
-  if (can(req.user, 'historico.ver')) {
-    const f = movementFilters({ from: localDate(-90) }, req.user);
-    const rows = await db.all(`${MOVEMENT_SELECT} ${f.sql} ORDER BY m.date DESC, m.id DESC`, f.params);
-    rep.sheet('Movimentações 90 dias', {
-      title: `Movimentações de ${brDate(localDate(-90))} a ${brDate(localDate())}`,
-      subtitle: `${rows.length} lançamentos válidos`,
-      columns: movementColumns(can(req.user, 'valores.ver')),
-      rows: rows.map(movementRow),
-    });
-    rep.sheet('Totais 90 dias', {
-      title: `Totais por produto — ${brDate(localDate(-90))} a ${brDate(localDate())}`,
-      columns: TOTALS_COLUMNS,
-      rows: periodTotals(rows),
-      landscape: false,
-    });
-  }
-  await audit(req, 'relatorio.estoque', `${products.length} produtos`);
-  await rep.send(res, `estoque-fazenda-leiria-${fileDate()}.xlsx`);
-}));
-
-// Histórico com os mesmos filtros da tela.
-app.get('/api/movements.xlsx', require_('historico.exportar'), wrap(async (req, res) => {
-  const f = movementFilters(req.query, req.user);
-  const rows = await db.all(`${MOVEMENT_SELECT} ${f.sql} ORDER BY m.date DESC, m.id DESC LIMIT 50000`, f.params);
-  const products = await productsWithStock(req.user, { includeInactive: true });
-  const showValues = can(req.user, 'valores.ver');
-  const rep = new Report({ generatedBy: req.user.name });
-  const desc = describeMovementFilters(req.query, products);
-  const valid = rows.filter((r) => !r.canceled);
-  rep.sheet('Movimentações', {
-    title: 'Histórico de movimentações',
-    subtitle: `${desc} · ${rows.length} lançamentos`,
-    note: 'Saídas aparecem com quantidade negativa. Lançamentos cancelados aparecem riscados e não contam no estoque.',
-    columns: movementColumns(showValues),
-    rows: rows.map(movementRow),
-    totals: showValues ? { label: 'Total (válidos)', values: { total: valid.reduce((a, r) => a + (r.unit_price == null ? 0 : Number(r.unit_price) * Number(r.quantity)), 0) } } : null,
-  });
-  rep.sheet('Totais por produto', {
-    title: 'Totais por produto no período',
-    subtitle: desc,
-    columns: TOTALS_COLUMNS,
-    rows: periodTotals(rows),
-    landscape: false,
-  });
-  await audit(req, 'historico.exportado', `${rows.length} linhas (planilha Excel)`);
-  await rep.send(res, `movimentacoes-fazenda-leiria-${fileDate()}.xlsx`);
 }));
 
 // No MySQL, leituras com FOR UPDATE travam as linhas e sempre veem a versão mais recente
@@ -1066,7 +891,7 @@ app.put('/api/users/:id', require_('usuarios.gerenciar'), wrap(async (req, res) 
 
 // ---------- administração: atividades e backup ----------
 app.get('/api/audit', require_('auditoria.ver'), wrap(async (req, res) => {
-  res.json(await auditRows(req.query, 500));
+  res.json(await auditRows(req.query, Math.min(Math.max(Number(req.query.limit) || 500, 1), 5000)));
 }));
 
 // Planilha do registro de atividades (até 20 mil linhas, com os mesmos filtros da tela).
@@ -1086,40 +911,6 @@ app.get('/api/audit.csv', require_('auditoria.ver'), wrap(async (req, res) => {
   res.send(`\ufeff${lines.join('\r\n')}`);
 }));
 
-// Rastreio em planilha Excel formatada.
-app.get('/api/audit.xlsx', require_('auditoria.ver'), wrap(async (req, res) => {
-  const rows = await auditRows(req.query, 20000);
-  const rep = new Report({ generatedBy: req.user.name });
-  const parts = [];
-  const groupNames = { alteracoes: 'alterações (estoque e cadastros)', estoque: 'estoque', produtos: 'produtos', usuarios: 'usuários e cargos', acessos: 'acessos', ia: 'uso da IA' };
-  if (req.query.action) parts.push(groupNames[req.query.action] || req.query.action);
-  if (req.query.product_id) { const p = await db.get('SELECT name FROM products WHERE id = ?', [Number(req.query.product_id)]); if (p) parts.push(`produto ${p.name}`); }
-  if (req.query.user_id) { const u = await db.get('SELECT name FROM users WHERE id = ?', [Number(req.query.user_id)]); if (u) parts.push(`pessoa ${u.name}`); }
-  if (req.query.q) parts.push(`busca "${str(req.query.q, 80)}"`);
-  if (isDate(req.query.from) || isDate(req.query.to)) parts.push(`período ${isDate(req.query.from) ? brDate(req.query.from) : 'início'} a ${isDate(req.query.to) ? brDate(req.query.to) : 'hoje'}`);
-  const tones = { entrada: 'entrada', saida: 'saida', movimentacao: 'warn', login: null };
-  rep.sheet('Rastreio', {
-    title: 'Rastreio de atividades',
-    subtitle: `${parts.length ? `Filtros: ${parts.join(', ')}` : 'Todas as atividades'} · ${rows.length} registros`,
-    note: 'Registro de quem fez cada ação no sistema. Estes registros não podem ser apagados nem editados pelo app.',
-    columns: [
-      { header: 'Quando', key: 'created_at', type: 'datetime', width: 16, align: 'center' },
-      { header: 'Quem', key: 'user_name', width: 18, bold: true },
-      { header: 'Ação', key: 'acao', width: 20, toneKey: 'tone' },
-      { header: 'Produto', key: 'product_name', width: 24 },
-      { header: 'Detalhes', key: 'details', width: 60 },
-      { header: 'Aparelho', key: 'device', width: 14 },
-    ],
-    rows: rows.map((r) => ({
-      ...r,
-      acao: AUDIT_LABELS[r.action] || r.action,
-      tone: r.action === 'login.falhou' ? 'danger' : (tones[r.action.split('.')[0]] || null),
-    })),
-  });
-  await audit(req, 'atividades.exportadas', `${rows.length} linhas (planilha Excel)`);
-  await rep.send(res, `rastreio-fazenda-leiria-${fileDate()}.xlsx`);
-}));
-
 // Grupos de ações para o filtro do rastreio.
 const AUDIT_GROUPS = {
   alteracoes: ['entrada.registrada', 'saida.registrada', 'movimentacao.cancelada', 'produto.criado', 'produto.editado',
@@ -1135,7 +926,7 @@ const AUDIT_LABELS = {
   'entrada.registrada': 'Registrou entrada', 'saida.registrada': 'Registrou saída', 'movimentacao.cancelada': 'Cancelou movimentação',
   'usuario.criado': 'Criou usuário', 'usuario.editado': 'Editou usuário',
   'cargo.criado': 'Criou cargo', 'cargo.editado': 'Editou cargo', 'cargo.excluido': 'Excluiu cargo',
-  'historico.exportado': 'Exportou histórico', 'atividades.exportadas': 'Exportou atividades', 'relatorio.estoque': 'Baixou relatório de estoque', 'backup.baixado': 'Baixou backup',
+  'historico.exportado': 'Exportou histórico', 'atividades.exportadas': 'Exportou atividades', 'backup.baixado': 'Baixou backup',
   'ia.pergunta': 'Perguntou à IA', 'ia.embalagem': 'Leu embalagem com IA',
 };
 

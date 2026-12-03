@@ -7,21 +7,20 @@ const fmt = (n, max = 3) => Number(n || 0).toLocaleString('pt-BR', { maximumFrac
 const plural = (n, one, many) => `${fmt(n)} ${Number(n) === 1 ? one : many}`;
 const money = (n) => (n == null ? '—' : Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
 const fmtDate = (s) => (s ? s.slice(0, 10).split('-').reverse().join('/') : '—');
-const fmtDateTime = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+const fmtDateTime = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }) : '—');
 const localISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 // "Hoje" no horário de Brasília, o mesmo do servidor; assim um celular em outro fuso não erra a data perto da meia-noite.
 const today = () => {
   try { return new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }); } catch { return localISO(new Date()); }
 };
 const UNIT_NAME = { L: 'Litros (L)', mL: 'Mililitros (mL)', kg: 'Quilos (kg)', g: 'Gramas (g)', sc: 'Sacas de 60 kg (sc)', t: 'Toneladas (t)', un: 'Unidades (un)' };
-const XLS_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13l4 5M13 13l-4 5"/></svg>';
 const CAM_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg>';
 const MONTHS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 const ACTIONS = {
   login: 'Entrou no sistema', 'login.falhou': 'Tentativa de login falhou', 'senha.trocada': 'Trocou a senha',
   'produto.criado': 'Cadastrou produto', 'produto.editado': 'Editou produto',
   'entrada.registrada': 'Registrou entrada', 'saida.registrada': 'Registrou saída', 'movimentacao.cancelada': 'Cancelou movimentação',
-  'historico.exportado': 'Exportou histórico', 'atividades.exportadas': 'Exportou atividades', 'relatorio.estoque': 'Baixou relatório de estoque', 'backup.baixado': 'Baixou backup', 'ia.pergunta': 'Perguntou à IA', 'ia.embalagem': 'Leu embalagem com IA',
+  'historico.exportado': 'Exportou histórico', 'atividades.exportadas': 'Exportou atividades', 'backup.baixado': 'Baixou backup', 'ia.pergunta': 'Perguntou à IA', 'ia.embalagem': 'Leu embalagem com IA',
   'usuario.criado': 'Criou usuário', 'usuario.editado': 'Editou usuário',
   'cargo.criado': 'Criou cargo', 'cargo.editado': 'Editou cargo', 'cargo.excluido': 'Excluiu cargo',
 };
@@ -212,6 +211,7 @@ const routes = {
   estoque: { render: renderStock, perms: ['estoque.ver', 'produtos.gerenciar'] },
   historico: { render: renderHistory, perms: ['historico.ver'] },
   admin: { render: renderAdmin, perms: ['usuarios.gerenciar', 'auditoria.ver', 'backup.baixar'] },
+  relatorio: { render: renderReport, perms: ['estoque.ver', 'historico.ver', 'auditoria.ver'], nav: 'none' },
 };
 const routeAllowed = (name) => routes[name] && routes[name].perms.some(can);
 
@@ -264,7 +264,7 @@ async function renderDashboard(main) {
   const actions = [
     can('mov.entrada') ? '<a class="btn primary" href="#/movimentar?tipo=entrada">+ Entrada</a>' : '',
     can('mov.saida') ? '<a class="btn" href="#/movimentar?tipo=saida">− Saída</a>' : '',
-    can('estoque.ver') ? `<a class="btn" href="/api/relatorios/estoque.xlsx" download title="Planilha Excel pronta para imprimir em A4">${XLS_ICON} Relatório</a>` : '',
+    can('estoque.ver') ? `<a class="btn" href="#/relatorio?tipo=estoque">${REPORT_ICON} Relatório</a>` : '',
   ].join(' ');
 
   main.innerHTML = `
@@ -518,7 +518,7 @@ async function renderStock(main, params) {
     ${mobileUserBar()}
     <div class="page-head">
       <div><h1>Estoque</h1><p class="muted">Produtos cadastrados e saldo atual.</p></div>
-      <div class="head-actions"><button class="btn" id="btn-scan-stock">${CAM_ICON} Escanear código</button> <a class="btn" href="/api/relatorios/estoque.xlsx" download>${XLS_ICON} Baixar planilha</a> ${can('produtos.gerenciar') ? '<button class="btn primary" id="btn-new-product">+ Novo produto</button>' : ''}</div>
+      <div class="head-actions"><button class="btn" id="btn-scan-stock">${CAM_ICON} Escanear código</button> <a class="btn" href="#/relatorio?tipo=estoque">${REPORT_ICON} Relatório</a> ${can('produtos.gerenciar') ? '<button class="btn primary" id="btn-new-product">+ Novo produto</button>' : ''}</div>
     </div>
     <div class="card">
       <div class="filters">
@@ -892,7 +892,7 @@ async function renderHistory(main, params) {
     ${mobileUserBar()}
     <div class="page-head">
       <div><h1>Histórico</h1><p class="muted">Todas as entradas e saídas registradas.</p></div>
-      <div>${can('historico.exportar') ? `<a class="btn" id="btn-csv" href="#" download>${XLS_ICON} Baixar planilha</a>` : ''}</div>
+      <div>${can('historico.exportar') ? `<a class="btn" id="btn-csv" href="#/relatorio?tipo=historico">${REPORT_ICON} Relatório</a>` : ''}</div>
     </div>
     <div class="card">
       <details class="filter-box"${isPhone() ? '' : ' open'}><summary>Filtros</summary>
@@ -929,7 +929,7 @@ async function renderHistory(main, params) {
       $('#hist-summary').innerHTML = rows.length >= 1000 ? '<p>Mostrando as 1000 mais recentes. Use os filtros ou exporte a planilha para ver tudo.</p>' : '';
     }
     const csv = $('#btn-csv');
-    if (csv) csv.href = `/api/movements.xlsx?${qs()}`;
+    if (csv) csv.href = `#/relatorio?tipo=historico&${qs()}`;
   };
   form.addEventListener('change', () => draw().catch((e) => toast(e.message, true)));
   $('#hist-list').addEventListener('click', (e) => {
@@ -980,6 +980,181 @@ $('#cancel-form').addEventListener('submit', (e) => {
     if (cancelDone) await cancelDone();
   });
 });
+
+// ---------- relatórios (tela para ler no celular e imprimir em A4 / salvar PDF) ----------
+const PRINT_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V3h10v6M7 18H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M7 14h10v7H7z"/></svg>';
+const REPORT_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6M9 9h1"/></svg>';
+const reportCan = { estoque: () => can('estoque.ver'), historico: () => can('historico.ver'), rastreio: () => can('auditoria.ver') };
+
+function reportShell({ title, meta, wide, body, back }) {
+  const now = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
+  return `
+    <div class="report-toolbar">
+      <a class="btn" href="${back}">← Voltar</a>
+      <button class="btn primary" type="button" id="btn-print">${PRINT_ICON} Imprimir ou salvar PDF</button>
+    </div>
+    <article class="report ${wide ? 'wide' : ''}">
+      <header class="rp-head">
+        <img src="icon.svg" alt="" width="44" height="44">
+        <div>
+          <div class="rp-farm">Fazenda Leiria</div>
+          <h1>${esc(title)}</h1>
+          <div class="rp-meta">${meta ? `${meta} · ` : ''}Emitido por ${esc(state.me.name)} em ${now}</div>
+        </div>
+      </header>
+      ${body}
+      <footer class="rp-sign">
+        <div><span>Conferido por</span></div>
+        <div><span>Assinatura</span></div>
+        <div><span>Data</span></div>
+      </footer>
+    </article>`;
+}
+
+const rpKpis = (items) => `<div class="rp-kpis">${items.map((k) => `<div class="rp-kpi ${k.tone || ''}"><span>${esc(k.label)}</span><strong>${k.value}</strong></div>`).join('')}</div>`;
+const rpProductCell = (p) => `<strong>${esc(p.name)}</strong>${[p.subtype, p.active_ingredient, p.manufacturer].filter(Boolean).length ? `<div class="rp-sub">${esc([p.subtype, p.active_ingredient, p.manufacturer].filter(Boolean).join(' · '))}</div>` : ''}`;
+
+async function renderReport(main, params) {
+  const tipo = reportCan[params.get('tipo')] ? params.get('tipo') : 'estoque';
+  if (!reportCan[tipo]()) throw new Error('Seu cargo não tem acesso a este relatório.');
+  const filters = new URLSearchParams(params);
+  filters.delete('tipo');
+
+  if (tipo === 'estoque') {
+    const products = await api('/products');
+    const situ = (p) => (p.stock <= 0 ? ['Zerado', 'danger'] : p.low ? ['Abaixo do mínimo', 'warn'] : ['OK', 'ok']);
+    const attention = products.filter((p) => p.stock <= 0 || p.low);
+    const grains = products.filter((p) => p.category === 'Grão');
+    const cats = [...new Set(products.map((p) => p.category))];
+    main.innerHTML = reportShell({
+      title: 'Relatório de estoque',
+      meta: `Posição em ${fmtDate(today())}`,
+      back: '#/estoque',
+      body: `
+        ${rpKpis([
+          ...grains.map((g) => ({ label: `${g.name} em estoque`, value: `${fmt(g.stock)} ${esc(g.unit)}` })),
+          { label: 'Produtos ativos', value: fmt(products.length) },
+          { label: 'Abaixo do mínimo', value: fmt(products.filter((p) => p.low && p.stock > 0).length), tone: products.some((p) => p.low && p.stock > 0) ? 'warn' : '' },
+          { label: 'Zerados', value: fmt(products.filter((p) => p.stock <= 0).length), tone: products.some((p) => p.stock <= 0) ? 'danger' : '' },
+        ])}
+        <section class="rp-section">
+          <h2>Precisam de atenção</h2>
+          ${attention.length ? `<table class="rp-table stack"><thead><tr><th>Produto</th><th class="num">Estoque</th><th class="num">Mínimo</th><th>Situação</th></tr></thead><tbody>
+            ${attention.map((p) => { const [t, tone] = situ(p); return `<tr><td>${rpProductCell(p)}</td><td class="num"><strong>${fmt(p.stock)} ${esc(p.unit)}</strong></td><td class="num">${p.min_stock ? `${fmt(p.min_stock)} ${esc(p.unit)}` : '—'}</td><td><span class="rp-tag ${tone}">${t}</span></td></tr>`; }).join('')}
+          </tbody></table>` : '<p class="rp-ok">Todos os produtos estão acima do estoque mínimo.</p>'}
+        </section>
+        <section class="rp-section">
+          <h2>Posição do estoque por produto</h2>
+          <table class="rp-table stack"><thead><tr><th>Produto</th><th class="num">Estoque</th><th class="num">Mínimo</th><th>Situação</th><th class="num">Total entradas</th><th class="num">Total saídas</th><th>Última mov.</th></tr></thead>
+          ${cats.map((c) => `<tbody><tr class="rp-group"><td colspan="7">${esc(c)}</td></tr>
+            ${products.filter((p) => p.category === c).map((p) => { const [t, tone] = situ(p); return `<tr>
+              <td>${rpProductCell(p)}</td>
+              <td class="num"><strong>${fmt(p.stock)} ${esc(p.unit)}</strong></td>
+              <td class="num">${p.min_stock ? `${fmt(p.min_stock)} ${esc(p.unit)}` : '—'}</td>
+              <td><span class="rp-tag ${tone}">${t}</span></td>
+              <td class="num">${fmt(p.entradas)}</td>
+              <td class="num">${fmt(p.saidas)}</td>
+              <td>${p.lastDate ? fmtDate(p.lastDate) : '—'}</td></tr>`; }).join('')}</tbody>`).join('')}
+          </table>
+          <p class="rp-note">Estoque = entradas − saídas válidas. Lançamentos cancelados não contam.</p>
+        </section>`,
+    });
+  }
+
+  if (tipo === 'historico') {
+    const [rows, products] = await Promise.all([api(`/movements?limit=2000&${filters}`), api('/products?all=1')]);
+    const values = can('valores.ver');
+    const desc = [];
+    const prod = products.find((p) => String(p.id) === filters.get('product_id'));
+    if (prod) desc.push(prod.name);
+    if (filters.get('category')) desc.push(`categoria ${filters.get('category')}`);
+    if (filters.get('type')) desc.push(filters.get('type') === 'entrada' ? 'só entradas' : 'só saídas');
+    if (filters.get('from') || filters.get('to')) desc.push(`de ${filters.get('from') ? fmtDate(filters.get('from')) : 'início'} a ${filters.get('to') ? fmtDate(filters.get('to')) : fmtDate(today())}`);
+    if (filters.get('canceled') === '1') desc.push('inclui canceladas');
+    const live = rows.filter((r) => !r.canceled);
+    const totals = new Map();
+    for (const r of live) {
+      const t = totals.get(r.product_id) || { name: r.product_name, unit: r.unit, e: 0, s: 0 };
+      t[r.type === 'entrada' ? 'e' : 's'] += Number(r.quantity);
+      totals.set(r.product_id, t);
+    }
+    const tot = [...totals.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const sumValue = live.reduce((a, r) => a + (r.unit_price == null ? 0 : Number(r.unit_price) * Number(r.quantity)), 0);
+    main.innerHTML = reportShell({
+      title: 'Relatório de movimentações',
+      meta: desc.length ? esc(desc.join(' · ')) : 'Todos os lançamentos',
+      wide: true,
+      back: `#/historico?${filters}`,
+      body: `
+        ${rpKpis([
+          { label: 'Lançamentos', value: fmt(live.length) },
+          { label: 'Entradas', value: fmt(live.filter((r) => r.type === 'entrada').length) },
+          { label: 'Saídas', value: fmt(live.filter((r) => r.type === 'saida').length) },
+          ...(rows.length - live.length ? [{ label: 'Canceladas', value: fmt(rows.length - live.length), tone: 'danger' }] : []),
+          ...(values && sumValue ? [{ label: 'Valor lançado', value: money(sumValue) }] : []),
+        ])}
+        ${rows.length >= 2000 ? '<p class="rp-note">Mostrando os 2000 lançamentos mais recentes. Use um período menor para ver todos.</p>' : ''}
+        <section class="rp-section">
+          <h2>Totais por produto</h2>
+          ${tot.length ? `<table class="rp-table stack"><thead><tr><th>Produto</th><th class="num">Entradas</th><th class="num">Saídas</th><th class="num">Entradas − saídas</th></tr></thead><tbody>
+            ${tot.map((t) => `<tr><td><strong>${esc(t.name)}</strong></td><td class="num">${fmt(t.e)} ${esc(t.unit)}</td><td class="num">${fmt(t.s)} ${esc(t.unit)}</td><td class="num"><strong>${fmt(Math.round((t.e - t.s) * 1000) / 1000)} ${esc(t.unit)}</strong></td></tr>`).join('')}
+          </tbody></table>` : '<p class="rp-note">Nenhum lançamento no período.</p>'}
+        </section>
+        <section class="rp-section">
+          <h2>Lançamentos</h2>
+          ${rows.length ? `<table class="rp-table stack"><thead><tr><th>Data</th><th>Tipo</th><th>Produto</th><th class="num">Quantidade</th><th>Origem / destino</th><th>NF / lote</th>${values ? '<th class="num">Valor unit.</th>' : ''}<th>Lançado por</th><th>Situação</th></tr></thead><tbody>
+            ${rows.map((r) => `<tr class="${r.canceled ? 'rp-canceled' : ''}">
+              <td class="nowrap">${fmtDate(r.date)}</td>
+              <td><span class="rp-tag ${r.type}">${r.type === 'entrada' ? 'Entrada' : 'Saída'}</span></td>
+              <td><strong>${esc(r.product_name)}</strong>${r.notes ? `<div class="rp-sub">${esc(r.notes)}</div>` : ''}</td>
+              <td class="num"><strong>${r.type === 'saida' ? '−' : '+'}${fmt(r.quantity)} ${esc(r.unit)}</strong></td>
+              <td>${esc(r.counterpart || '—')}${r.field ? `<div class="rp-sub">${esc(r.field)}</div>` : ''}</td>
+              <td>${esc(r.invoice || '—')}${r.lot ? `<div class="rp-sub">lote ${esc(r.lot)}</div>` : ''}</td>
+              ${values ? `<td class="num">${money(r.unit_price)}</td>` : ''}
+              <td>${esc(r.user_name || '—')}</td>
+              <td>${r.canceled ? `<span class="rp-tag danger">Cancelada</span><div class="rp-sub">${esc(r.cancel_reason || '')}${r.canceled_by_name ? ` — ${esc(r.canceled_by_name)}` : ''}</div>` : 'Válida'}</td>
+            </tr>`).join('')}
+          </tbody></table>` : ''}
+        </section>`,
+    });
+  }
+
+  if (tipo === 'rastreio') {
+    const [rows, products, users] = await Promise.all([
+      api(`/audit?limit=5000&${filters}`),
+      api('/products?all=1').catch(() => []),
+      can('usuarios.gerenciar') ? api('/users') : [],
+    ]);
+    const groups = { alteracoes: 'Alterações (estoque e cadastros)', estoque: 'Estoque', produtos: 'Produtos', usuarios: 'Usuários e cargos', acessos: 'Acessos e senhas', ia: 'Uso da IA' };
+    const desc = [];
+    if (filters.get('action')) desc.push(groups[filters.get('action')] || filters.get('action'));
+    const prod = products.find((p) => String(p.id) === filters.get('product_id'));
+    if (prod) desc.push(prod.name);
+    const user = users.find((u) => String(u.id) === filters.get('user_id'));
+    if (user) desc.push(user.name);
+    if (filters.get('q')) desc.push(`busca "${filters.get('q')}"`);
+    if (filters.get('from') || filters.get('to')) desc.push(`de ${filters.get('from') ? fmtDate(filters.get('from')) : 'início'} a ${filters.get('to') ? fmtDate(filters.get('to')) : fmtDate(today())}`);
+    main.innerHTML = reportShell({
+      title: 'Rastreio de atividades',
+      meta: desc.length ? esc(desc.join(' · ')) : 'Todas as atividades',
+      wide: true,
+      back: `#/admin?aba=atividades${filters.get('product_id') ? `&produto=${filters.get('product_id')}` : ''}`,
+      body: `
+        ${rpKpis([
+          { label: 'Registros', value: fmt(rows.length) },
+          { label: 'Pessoas', value: fmt(new Set(rows.map((r) => r.user_name).filter(Boolean)).size) },
+        ])}
+        ${rows.length >= 5000 ? '<p class="rp-note">Mostrando os 5000 registros mais recentes. Use um período menor para ver todos.</p>' : ''}
+        <section class="rp-section">
+          ${rows.length ? `<table class="rp-table stack"><thead><tr><th>Quando</th><th>Quem</th><th>Ação</th><th>Produto</th><th>Detalhes</th><th>Aparelho</th></tr></thead><tbody>
+            ${rows.map((r) => `<tr><td class="nowrap">${fmtDateTime(r.created_at)}</td><td><strong>${esc(r.user_name || '—')}</strong></td><td><span class="rp-tag act-${esc(r.action.split('.')[0])}">${esc(ACTIONS[r.action] || r.action)}</span></td><td>${esc(r.product_name || '—')}</td><td class="rp-details">${esc(r.details || '')}</td><td>${esc(r.device || '—')}</td></tr>`).join('')}
+          </tbody></table>` : '<p class="rp-note">Nenhuma atividade encontrada.</p>'}
+        </section>`,
+    });
+  }
+
+  $('#btn-print').addEventListener('click', () => window.print());
+}
 
 // ---------- administração ----------
 const adminCache = { roles: [], permissions: [], categories: [] };
@@ -1151,7 +1326,7 @@ async function renderAudit(body, params) {
     <div class="card">
       <div class="card-head audit-head">
         <div><h2>Rastreio de atividades</h2><p class="small muted">Quem fez cada alteração no estoque, nos produtos e nos acessos, quando e de qual aparelho. Os registros não podem ser apagados nem editados.</p></div>
-        <a class="btn" id="audit-csv" href="#" download>${XLS_ICON} Baixar planilha</a>
+        <a class="btn" id="audit-csv" href="#">${REPORT_ICON} Relatório</a>
       </div>
       <details class="filter-box"${isPhone() ? '' : ' open'}><summary>Filtros</summary>
       <form class="filters" id="audit-filters">
@@ -1185,7 +1360,7 @@ async function renderAudit(body, params) {
     const mine = ++seq;
     const rows = await api(`/audit?${qs()}`);
     if (mine !== seq) return;
-    $('#audit-csv').href = `/api/audit.xlsx?${qs()}`;
+    $('#audit-csv').href = `#/relatorio?tipo=rastreio&${qs()}`;
     const who = new Set(rows.map((r) => r.user_name).filter(Boolean));
     const prod = products.find((x) => String(x.id) === form.product_id.value);
     $('#audit-summary').textContent = rows.length

@@ -9,7 +9,7 @@ App web para controlar o estoque da Fazenda Leiria: **defensivos** (que você me
 - **Painel**: soja e milho em estoque (sacas e toneladas), gráfico de entradas × saídas de grãos nos últimos 6 meses, alertas de estoque baixo, defensivos em estoque e últimas movimentações.
 - **Movimentar**: registra entradas (compra, colheita) e saídas (aplicação, venda). Campos: quantidade, data, fornecedor/destino, talhão, nota fiscal, lote, valor unitário e observações. O app **não deixa registrar saída maior que o estoque**.
 - **Estoque**: cadastro de produtos (nome, categoria, tipo/classe, unidade, princípio ativo, fabricante, estoque mínimo), com busca e filtros.
-- **Histórico**: todas as movimentações com filtros por produto, categoria, tipo e período, e **planilha Excel** com os filtros aplicados.
+- **Histórico**: todas as movimentações com filtros por produto, categoria, tipo e período, e **relatório para imprimir ou salvar em PDF** com os filtros aplicados.
 - **Administração**:
   - **Usuários**: criar, escolher o cargo, bloquear acesso, redefinir senha e ver o último acesso.
   - **Cargos**: cada cargo tem uma lista de permissões (ver painel, registrar entradas, registrar saídas, cadastrar produtos, ver valores em R$, exportar, cancelar, usar a IA, gerenciar usuários, ver atividades, baixar backup) e pode ser **limitado a algumas categorias**, por exemplo um cargo "Armazém" que só vê e movimenta Grão. Vêm prontos: Administrador (fixo, acesso total), Gerente, Operador e Consulta, e você pode criar outros.
@@ -78,15 +78,15 @@ Crie uma chave em [platform.claude.com](https://platform.claude.com) e coloque e
 - Data no futuro é recusada; "hoje" é sempre o dia no horário de Brasília, no celular e no servidor.
 - Nada é apagado: lançamentos errados são cancelados com motivo e ficam no histórico e no registro de atividades.
 
-### Planilhas (Excel)
+### Relatórios (sem Excel)
 
-Os botões **Relatório** (Painel), **Baixar planilha** (Estoque, Histórico e Rastreio) geram planilhas `.xlsx` formatadas com a identidade da fazenda:
+O botão **Relatório** (Painel, Estoque, Histórico e Rastreio) abre um relatório formatado dentro do próprio app, sem precisar de Excel ou outro programa:
 
-- **Relatório de estoque**: abas *Resumo* (soja, milho, alertas), *Estoque* (posição de cada produto, abaixo do mínimo em amarelo, zerado em vermelho), *Movimentações 90 dias* e *Totais 90 dias*.
-- **Histórico**: as movimentações com os filtros da tela (canceladas riscadas) e os totais por produto no período.
-- **Rastreio**: quem fez o quê, quando e de qual aparelho.
-- **Impressão**: papel A4, ajustada à largura da folha, cabeçalho repetido em cada página e rodapé com "Página X de Y". É só abrir e imprimir.
-- **Celular**: abre no Excel, Google Planilhas ou na pré-visualização do iPhone/Android, com o cabeçalho e o nome do produto fixos ao rolar.
+- **Estoque**: resumo (soja, milho, abaixo do mínimo, zerados), lista do que precisa de atenção e posição de cada produto por categoria, com linha de assinatura para conferência.
+- **Movimentações**: com os filtros escolhidos no Histórico; totais por produto e todos os lançamentos (cancelados riscados, com motivo).
+- **Rastreio**: quem fez o quê, quando e de qual aparelho, com os filtros escolhidos.
+- **No celular**: lê na própria tela, com as tabelas em cartões.
+- **Imprimir ou salvar PDF**: um toque abre a impressão do aparelho. Sai em **A4** (estoque em pé; movimentações e rastreio deitados), com cabeçalho da fazenda, cabeçalho da tabela repetido em cada página e "Página X de Y". No celular, a mesma tela permite *Salvar como PDF* para mandar por WhatsApp ou e-mail.
 
 ### Rastreio de atividades (Admin)
 
