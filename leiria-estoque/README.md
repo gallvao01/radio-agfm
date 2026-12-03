@@ -92,7 +92,7 @@ O botão **Relatório** (Painel, Estoque, Histórico e Rastreio) abre um relató
 
 Em **Admin → Rastreio de atividades** fica o registro de quem fez cada alteração: entradas, saídas, cancelamentos (com motivo), cadastro e edição de produtos (cada campo com o valor antigo → novo), usuários, cargos e acessos. Mostra quando, quem, o produto e o aparelho (computador, Android ou iPhone).
 
-- Filtros por tipo de ação, produto, pessoa, período e busca livre (NF, lote, talhão…); exporta planilha.
+- Filtros por tipo de ação, produto, pessoa, período e busca livre (NF, lote, talhão…); botão **Relatório** para imprimir ou salvar em PDF.
 - No Estoque, o botão **Rastrear** de cada produto abre o histórico completo dele.
 - Os registros não podem ser apagados nem editados pelo app. Só vê quem tem a permissão "Ver registro de atividades".
 
