@@ -381,7 +381,7 @@ test('rastreio: quem alterou estoque e produtos', async () => {
   assert.match(edit, /tipo\/classe: "Inseticida" → "Acaricida"/);
   assert.match(edit, /fabricante: "Fab A" → "Fab B"/);
   assert.match(edit, /estoque mínimo: 0 → 12,5/);
-  assert.match(rows.find((r) => r.action === 'entrada.registrada').details, /NF NF-778/);
+  assert.match(rows.find((r) => r.action === 'entrada.registrada').details, /, NF-778\)/); // sem repetir "NF"
   assert.match(rows[0].details, /Motivo: lançado em duplicidade/);
 
   // grupos e busca
