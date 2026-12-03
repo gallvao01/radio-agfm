@@ -24,12 +24,17 @@ const state = { me: null, products: [] };
 const can = (perm) => !!state.me && state.me.permissions.includes(perm);
 
 async function api(path, { method = 'GET', body } = {}) {
-  const res = await fetch(`/api${path}`, {
-    method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
-    body: body ? JSON.stringify(body) : undefined,
-    credentials: 'same-origin',
-  });
+  let res;
+  try {
+    res = await fetch(`/api${path}`, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+      credentials: 'same-origin',
+    });
+  } catch {
+    throw new Error('Sem conexão com o servidor. Verifique a internet do celular e tente de novo.');
+  }
   let data = null;
   try { data = await res.json(); } catch { /* sem corpo */ }
   if (res.status === 401 && path !== '/login') { showLogin(); throw new Error('Sessão expirada. Entre novamente.'); }
@@ -37,6 +42,18 @@ async function api(path, { method = 'GET', body } = {}) {
   if (!res.ok) throw new Error(data?.error || 'Erro de comunicação com o servidor.');
   return data;
 }
+
+const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
+
+// No celular as tabelas viram cartões: cada célula recebe o nome da coluna.
+function labelTables(root) {
+  root.querySelectorAll('table.stack:not([data-labeled])').forEach((t) => {
+    const heads = [...t.querySelectorAll('thead th')].map((th) => th.textContent.trim());
+    t.querySelectorAll('tbody tr').forEach((tr) => [...tr.children].forEach((td, i) => { if (heads[i]) td.dataset.label = heads[i]; }));
+    t.dataset.labeled = '1';
+  });
+}
+new MutationObserver(() => labelTables(document)).observe(document.body, { childList: true, subtree: true });
 
 let toastTimer;
 function toast(msg, isError = false) {
@@ -75,7 +92,10 @@ function showLogin() {
 async function boot() {
   try {
     state.me = await api('/me');
-  } catch { return; }
+  } catch (err) {
+    if (!navigator.onLine) toast('Sem internet no momento. Conecte e abra o app de novo.', true);
+    return;
+  }
   $('#login-view').hidden = true;
   $('#app-view').hidden = false;
   $('#user-name').textContent = state.me.name;
@@ -180,7 +200,7 @@ function route() {
 window.addEventListener('hashchange', route);
 
 function mobileUserBar() {
-  return `<div class="mobile-user"><span>${esc(state.me.name)} · ${esc(state.me.roleName)}</span><button class="link" data-act="pwd">Trocar senha</button><button class="link" data-act="logout">Sair</button></div>`;
+  return `<div class="mobile-user"><span class="who">${esc(state.me.name)} · ${esc(state.me.roleName)}</span><button class="link" data-act="pwd">Trocar senha</button><button class="link" data-act="logout">Sair</button></div>`;
 }
 document.addEventListener('click', (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
@@ -429,7 +449,7 @@ async function renderStock(main, params) {
       && (!cat || p.category === cat)
       && (!low || p.low)
       && (!q || [p.name, p.subtype, p.active_ingredient, p.manufacturer, p.barcode].some((v) => (v || '').toLowerCase().includes(q))));
-    $('#stock-list').innerHTML = list.length ? `<div class="table-wrap"><table>
+    $('#stock-list').innerHTML = list.length ? `<div class="table-wrap"><table class="stack">
       <thead><tr><th>Produto</th><th>Categoria</th><th class="num">Estoque</th><th class="num">Mínimo</th><th class="num">Entradas</th><th class="num">Saídas</th><th></th></tr></thead>
       <tbody>${list.map((p) => `<tr>
         <td><strong>${esc(p.name)}</strong>${!p.active ? ' <span class="tag off">inativo</span>' : ''}
@@ -783,6 +803,7 @@ async function renderHistory(main, params) {
       <div>${can('historico.exportar') ? '<a class="btn" id="btn-csv" href="#">Exportar planilha (CSV)</a>' : ''}</div>
     </div>
     <div class="card">
+      <details class="filter-box"${isPhone() ? '' : ' open'}><summary>Filtros</summary>
       <form class="filters" id="hist-filters">
         <label>Produto<select name="product_id"><option value="">Todos</option>${products.map((p) => `<option value="${p.id}">${esc(p.name)}${p.active ? '' : ' (inativo)'}</option>`).join('')}</select></label>
         <label>Categoria<select name="category"><option value="">Todas</option>${state.me.categories.map((c) => `<option>${esc(c)}</option>`).join('')}</select></label>
@@ -790,7 +811,7 @@ async function renderHistory(main, params) {
         <label>De<input type="date" name="from" value="${defFrom}"></label>
         <label>Até<input type="date" name="to"></label>
         <label class="check"><input type="checkbox" name="canceled" value="1"> Incluir canceladas</label>
-      </form>
+      </form></details>
       <div id="hist-summary" class="small muted"></div>
       <div id="hist-list"></div>
     </div>`;
@@ -829,7 +850,7 @@ async function renderHistory(main, params) {
 function movementTable(rows, { compact = false, cancel = false } = {}) {
   if (!rows.length) return '<p class="empty">Nenhuma movimentação encontrada.</p>';
   const values = can('valores.ver');
-  return `<div class="table-wrap"><table>
+  return `<div class="table-wrap"><table class="stack">
     <thead><tr><th>Data</th><th>Tipo</th><th>Produto</th><th class="num">Quantidade</th>${compact ? '' : `<th>Origem / destino</th><th>NF / lote</th>${values ? '<th class="num">Valor unit.</th>' : ''}`}<th>Por</th>${cancel ? '<th></th>' : ''}</tr></thead>
     <tbody>${rows.map((r) => {
       const desc = `${r.type === 'entrada' ? 'Entrada' : 'Saída'} de ${fmt(r.quantity)} ${r.unit} de ${r.product_name} em ${fmtDate(r.date)}`;
@@ -904,7 +925,7 @@ async function renderUsers(body) {
   body.innerHTML = `
     <div class="card">
       <div class="card-head"><h2>Usuários</h2><button class="btn primary" id="btn-new-user">+ Novo usuário</button></div>
-      <div class="table-wrap"><table>
+      <div class="table-wrap"><table class="stack">
       <thead><tr><th>Nome</th><th>Usuário</th><th>Cargo</th><th>Situação</th><th>Último acesso</th><th></th></tr></thead>
       <tbody>${users.map((u) => `<tr>
         <td>${esc(u.name)}${u.id === state.me.id ? ' <span class="tag cat">você</span>' : ''}</td><td>${esc(u.username)}</td>
@@ -1032,6 +1053,7 @@ async function renderAudit(body) {
   const users = can('usuarios.gerenciar') ? await api('/users') : [];
   body.innerHTML = `
     <div class="card">
+      <details class="filter-box"${isPhone() ? '' : ' open'}><summary>Filtros</summary>
       <form class="filters" id="audit-filters">
         ${users.length ? `<label>Usuário<select name="user_id"><option value="">Todos</option>${users.map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></label>` : ''}
         <label>Ação<select name="action"><option value="">Todas</option>
@@ -1041,7 +1063,7 @@ async function renderAudit(body) {
         </select></label>
         <label>De<input type="date" name="from"></label>
         <label>Até<input type="date" name="to"></label>
-      </form>
+      </form></details>
       <div id="audit-list"></div>
     </div>`;
   const form = $('#audit-filters');
@@ -1049,7 +1071,7 @@ async function renderAudit(body) {
     const p = new URLSearchParams();
     for (const [k, v] of new FormData(form)) if (v) p.set(k, v);
     const rows = await api(`/audit?${p}`);
-    $('#audit-list').innerHTML = rows.length ? `<div class="table-wrap"><table>
+    $('#audit-list').innerHTML = rows.length ? `<div class="table-wrap"><table class="stack">
       <thead><tr><th>Quando</th><th>Quem</th><th>O quê</th><th>Detalhes</th></tr></thead>
       <tbody>${rows.map((r) => `<tr class="${r.action === 'login.falhou' ? 'is-alert' : ''}">
         <td class="small nowrap">${fmtDateTime(r.created_at)}</td>
@@ -1235,3 +1257,8 @@ async function askAi(question) {
 }
 
 boot().then(() => { if (!state.me) showLogin(); });
+
+// Permite instalar o app na tela inicial do celular (só funciona em HTTPS ou localhost).
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}

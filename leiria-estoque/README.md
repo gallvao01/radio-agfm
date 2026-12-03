@@ -74,6 +74,15 @@ Crie uma chave em [platform.claude.com](https://platform.claude.com) e coloque e
 - **Ler embalagem com IA** (no cadastro de produto, para quem pode gerenciar produtos): tire uma foto do rótulo e a IA preenche nome comercial, tipo/classe, princípio ativo, fabricante, unidade e código. Os campos preenchidos ficam destacados: **confira antes de salvar**, nada é gravado sozinho. Avisa se o produto já existe. Limite de 10 fotos por minuto por pessoa; exige `ANTHROPIC_API_KEY`.
 - A câmera do navegador **só funciona em HTTPS** (ou `localhost`).
 
+### No celular
+
+O app foi feito para usar no telefone: menu embaixo, tabelas viram cartões, filtros recolhíveis e campos que não dão zoom no iPhone. Dá para instalar como aplicativo na tela inicial (precisa de HTTPS):
+
+- **Android (Chrome)**: menu ⋮ → *Instalar app* (ou *Adicionar à tela inicial*).
+- **iPhone (Safari)**: botão Compartilhar → *Adicionar à Tela de Início*.
+
+Instalado, abre em tela cheia com o ícone da fazenda. Os dados continuam no servidor; sem internet o app abre mas avisa que precisa de conexão para consultar ou registrar.
+
 Use **HTTPS** (domínio com certificado): o cookie de login é marcado como seguro automaticamente.
 
 ## Testes
