@@ -30,6 +30,8 @@ const GUIDE = `Você é o assistente do sistema de controle de estoque da Fazend
 - Histórico: todas as movimentações com filtros (produto, categoria, tipo, período, canceladas) e exportação para planilha CSV, que abre no Excel.
 - Lançou errado? Movimentações nunca são apagadas. Quem tem a permissão "Cancelar movimentações" abre o Histórico, clica em "Cancelar" e informa o motivo. O lançamento fica riscado no histórico e deixa de contar no saldo. Depois é só lançar de novo do jeito certo. Não é possível cancelar uma entrada se isso deixar o saldo negativo; cancele antes as saídas que dependem dela.
 - Administração (quem gerencia usuários): criar usuários, definir cargo, bloquear acesso, redefinir senha; criar cargos escolhendo permissões e, se quiser, limitando o cargo a algumas categorias (ex.: um cargo que só mexe com Grão); ver o registro de atividades (logins, lançamentos, cancelamentos, alterações) e baixar o backup completo.
+- Código de barras: em Estoque, "Escanear código" abre a câmera do celular. Se o produto já existe, abre para movimentar; se não, abre o cadastro com o código preenchido. Em Movimentar, o botão de câmera ao lado do produto seleciona o produto pelo código.
+- Ler embalagem com IA: no cadastro de produto, "Ler embalagem com IA" tira uma foto do rótulo e preenche nome, classe, princípio ativo, fabricante, unidade e código. A pessoa confere e salva.
 - Trocar senha: botão "Trocar senha" no menu. Senha provisória precisa ser trocada no primeiro acesso.
 - Os dados ficam em banco de dados; nada se perde ao sair. Cada lançamento guarda quem registrou.`;
 
@@ -97,8 +99,86 @@ function sanitizeInput(tool, input) {
   return out;
 }
 
+class LabelError extends Error {}
+
+const LABEL_PROMPT = `Esta é a foto da embalagem (rótulo ou bula) de um insumo agrícola que vai ser cadastrado no estoque de uma fazenda no Brasil.
+Leia o que está ESCRITO na embalagem e preencha os campos. Regras:
+- Use só o que dá para ler na foto. Se um campo não estiver visível ou legível, use null. Não complete de memória.
+- nome_comercial: a marca/nome comercial em destaque (ex.: "Roundup Original DI"), sem a classe.
+- classe: a classe agronômica escrita no rótulo, com inicial maiúscula (Herbicida, Fungicida, Inseticida, Acaricida, Nematicida, Adjuvante, Fertilizante foliar, Tratamento de sementes...).
+- principio_ativo: ingrediente(s) ativo(s) com a concentração, como no rótulo (ex.: "Glifosato 480 g/L").
+- fabricante: empresa titular do registro ou fabricante.
+- categoria: Defensivo para agrotóxicos/adjuvantes; Fertilizante, Semente ou Outros conforme o caso.
+- unidade: unidade de controle do estoque — L para líquidos (L ou mL no rótulo), kg para sólidos/pó/granulado (kg ou g), un se for contado por unidade.
+- conteudo_embalagem: o volume ou peso da embalagem como escrito (ex.: "20 L", "1 kg").
+- registro_mapa: o número de registro no MAPA, se aparecer.
+- codigo_barras: os dígitos do código de barras (EAN) se estiverem legíveis embaixo das barras.
+- encontrado: false se a foto não mostrar a embalagem de um insumo agrícola ou estiver ilegível.
+- observacao: uma frase curta só se algo importante não deu para ler (ex.: "Foto desfocada; nome pode estar incompleto").`;
+
+const nullable = (schema) => ({ anyOf: [schema, { type: 'null' }] });
+function labelSchema(categories, units) {
+  return {
+    type: 'object',
+    properties: {
+      encontrado: { type: 'boolean' },
+      nome_comercial: nullable({ type: 'string' }),
+      categoria: nullable({ type: 'string', enum: categories }),
+      classe: nullable({ type: 'string' }),
+      principio_ativo: nullable({ type: 'string' }),
+      fabricante: nullable({ type: 'string' }),
+      unidade: nullable({ type: 'string', enum: units }),
+      conteudo_embalagem: nullable({ type: 'string' }),
+      registro_mapa: nullable({ type: 'string' }),
+      codigo_barras: nullable({ type: 'string' }),
+      observacao: nullable({ type: 'string' }),
+    },
+    required: ['encontrado', 'nome_comercial', 'categoria', 'classe', 'principio_ativo', 'fabricante', 'unidade',
+      'conteudo_embalagem', 'registro_mapa', 'codigo_barras', 'observacao'],
+    additionalProperties: false,
+  };
+}
+const LABEL_LIMITS = { nome_comercial: 150, classe: 60, principio_ativo: 200, fabricante: 150, conteudo_embalagem: 40, registro_mapa: 40, codigo_barras: 64, observacao: 300 };
+
 function createAssistant({ client, runTool, webSearch = true, model = MODEL } = {}) {
   const enabled = !!client;
+
+  // Lê a foto da embalagem e devolve os campos para pré-preencher o cadastro (resposta em JSON garantido).
+  async function readLabel({ mediaType, base64, categories, allowedCategories = categories, units }) {
+    const params = {
+      model,
+      max_tokens: 4000,
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: labelSchema(categories, units) } },
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: mediaType, data: base64 } },
+          { type: 'text', text: LABEL_PROMPT },
+        ],
+      }],
+    };
+    if (FALLBACK_MODELS.includes(model)) {
+      params.betas = ['server-side-fallback-2026-07-01'];
+      params.fallbacks = 'default';
+    }
+    const message = await client.beta.messages.create(params);
+    if (message.stop_reason === 'refusal') throw new LabelError('A IA não pôde analisar essa foto. Tente outra foto da embalagem.');
+    if (message.stop_reason === 'max_tokens') throw new LabelError('A leitura ficou incompleta. Tente de novo.');
+    const text = message.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+    let data;
+    try { data = JSON.parse(text); } catch { throw new LabelError('A IA não conseguiu ler a embalagem. Tente uma foto mais nítida.'); }
+    // Confere o que voltou antes de entregar à tela.
+    const out = { encontrado: data.encontrado === true };
+    for (const [k, max] of Object.entries(LABEL_LIMITS)) {
+      out[k] = typeof data[k] === 'string' && data[k].trim() ? data[k].trim().slice(0, max) : null;
+    }
+    out.categoria = allowedCategories.includes(data.categoria) ? data.categoria : null;
+    out.unidade = units.includes(data.unidade) ? data.unidade : null;
+    if (!out.encontrado && !out.nome_comercial) {
+      throw new LabelError(out.observacao || 'Não reconheci a embalagem de um insumo nessa foto. Tente enquadrar o rótulo de frente, com boa luz.');
+    }
+    return out;
+  }
 
   async function chat({ user, history, send, signal }) {
     const tools = DATA_TOOLS.filter((t) => user.permissions.includes(t.permission))
@@ -181,7 +261,7 @@ ${user.permissions.includes('valores.ver') ? '' : 'Este cargo não vê valores e
     send({ type: 'text', text: (emittedText ? '\n\n' : '') + 'A pergunta ficou complexa demais para uma resposta rápida. Tente perguntar por partes.' });
   }
 
-  return { enabled, model, chat };
+  return { enabled, model, chat, readLabel };
 }
 
 function defaultClient() {
@@ -189,4 +269,4 @@ function defaultClient() {
   return new Anthropic({ timeout: 60 * 1000, maxRetries: 2 });
 }
 
-module.exports = { createAssistant, defaultClient, DATA_TOOLS, sanitizeInput, Anthropic };
+module.exports = { createAssistant, defaultClient, DATA_TOOLS, sanitizeInput, Anthropic, LabelError, labelSchema };

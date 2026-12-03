@@ -254,3 +254,52 @@ test('assistente de IA (cliente simulado)', async () => {
   // pedido mal formado
   assert.equal((await call('a', 'POST', '/ai/chat', { messages: [{ role: 'assistant', content: 'oi' }] })).status, 400);
 });
+
+test('código de barras', async () => {
+  const r = await call('a', 'POST', '/products', { name: 'Fungicida X', category: 'Defensivo', unit: 'L', barcode: ' 7891234567895 ' });
+  assert.equal(r.status, 201);
+  assert.equal((await call('a', 'POST', '/products', { name: 'Outro', category: 'Defensivo', unit: 'L', barcode: '7891234567895' })).status, 409);
+  assert.equal((await call('a', 'POST', '/products', { name: 'Ruim', category: 'Defensivo', unit: 'L', barcode: '<script>' })).status, 400);
+  const found = await call('a', 'GET', '/products/by-barcode/7891234567895');
+  assert.equal(found.status, 200);
+  assert.equal(found.data.name, 'Fungicida X');
+  assert.equal(found.data.barcode, '7891234567895');
+  assert.equal((await call('a', 'GET', '/products/by-barcode/0000000000000')).status, 404);
+  // cargo limitado a Grão não encontra o defensivo pelo código
+  assert.equal((await call('pedro', 'GET', '/products/by-barcode/7891234567895')).status, 404);
+  // editar mantendo o mesmo código é permitido; desativar libera o código
+  assert.equal((await call('a', 'PUT', `/products/${r.data.id}`, { name: 'Fungicida X', category: 'Defensivo', unit: 'L', barcode: '7891234567895', active: false })).status, 200);
+  assert.equal((await call('a', 'POST', '/products', { name: 'Fungicida X2', category: 'Defensivo', unit: 'L', barcode: '7891234567895' })).status, 201);
+});
+
+test('ler embalagem com IA (cliente simulado)', async () => {
+  const seen = [];
+  let reply = {
+    encontrado: true, nome_comercial: 'Fungicida X2', categoria: 'Defensivo', classe: 'Fungicida', principio_ativo: 'Azoxistrobina 200 g/L',
+    fabricante: 'Agro SA', unidade: 'L', conteudo_embalagem: '5 L', registro_mapa: '12345', codigo_barras: '7890000000017', observacao: null,
+  };
+  setAssistantClient({ beta: { messages: { async create(params) { seen.push(params); return { stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(reply) }] }; } } } }, { webSearch: false });
+  const img = `data:image/jpeg;base64,${Buffer.alloc(3000, 7).toString('base64')}`;
+  const ok = await call('a', 'POST', '/ai/label', { image: img });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.nome_comercial, 'Fungicida X2');
+  assert.equal(ok.data.unidade, 'L');
+  assert.equal(ok.data.ja_cadastrado.name, 'Fungicida X2'); // avisa que já existe
+  const params = seen[0];
+  assert.equal(params.messages[0].content[0].type, 'image');
+  assert.equal(params.messages[0].content[0].source.media_type, 'image/jpeg');
+  assert.equal(params.output_config.format.type, 'json_schema');
+  assert.equal(params.output_config.format.schema.additionalProperties, false);
+  // foto inválida, sem permissão, embalagem não reconhecida
+  assert.equal((await call('a', 'POST', '/ai/label', { image: 'data:text/html;base64,AAAA' })).status, 400);
+  assert.equal((await call('pedro', 'POST', '/ai/label', { image: img })).status, 403);
+  reply = { ...Object.fromEntries(Object.keys(reply).map((k) => [k, null])), encontrado: false, observacao: 'Foto de um trator.' };
+  const bad = await call('a', 'POST', '/ai/label', { image: img });
+  assert.equal(bad.status, 422);
+  assert.match(bad.data.error, /trator/);
+  // foto grande passa pelo limite de 8 MB desta rota (e não pelo de 200 KB das outras)
+  const big = `data:image/jpeg;base64,${Buffer.alloc(1_500_000, 1).toString('base64')}`;
+  reply.encontrado = true; reply.nome_comercial = 'Y';
+  assert.equal((await call('a', 'POST', '/ai/label', { image: big })).status, 200);
+  assert.equal((await call('a', 'POST', '/products', { name: 'x'.repeat(300_000), category: 'Outros', unit: 'un' })).status, 413);
+});

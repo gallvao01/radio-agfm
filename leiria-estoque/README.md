@@ -67,6 +67,13 @@ Crie uma chave em [platform.claude.com](https://platform.claude.com) e coloque e
 - Só consulta dados: não registra nem altera nada. Ele enxerga apenas o que o cargo de quem pergunta pode ver (categorias, histórico, valores em R$).
 - Cada pessoa pode fazer até 15 perguntas por minuto. Cada pergunta é cobrada pela Anthropic por uso; uma pergunta típica custa poucos centavos de dólar.
 - Se a resposta for recusada por segurança, o servidor tenta automaticamente outro modelo (*fallback*).
+
+### Código de barras e leitura da embalagem
+
+- **Escanear código de barras**: botão 📷 em *Estoque* (produto já cadastrado → abre a movimentação; código novo → abre o cadastro com o código preenchido), em *Movimentar* (seleciona o produto) e no campo "Código de barras" do cadastro. Usa a câmera traseira do celular. No Android/Chrome usa o leitor nativo; no iPhone e outros navegadores usa um leitor embutido (ZXing). Se a câmera não abrir, dá para digitar o código.
+- **Ler embalagem com IA** (no cadastro de produto, para quem pode gerenciar produtos): tire uma foto do rótulo e a IA preenche nome comercial, tipo/classe, princípio ativo, fabricante, unidade e código. Os campos preenchidos ficam destacados: **confira antes de salvar**, nada é gravado sozinho. Avisa se o produto já existe. Limite de 10 fotos por minuto por pessoa; exige `ANTHROPIC_API_KEY`.
+- A câmera do navegador **só funciona em HTTPS** (ou `localhost`).
+
 Use **HTTPS** (domínio com certificado): o cookie de login é marcado como seguro automaticamente.
 
 ## Testes

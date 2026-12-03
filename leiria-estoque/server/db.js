@@ -166,6 +166,7 @@ function schema() {
       unit ${str(20)} NOT NULL,
       active_ingredient ${str(200)},
       manufacturer ${str(150)},
+      barcode ${str(64)},
       min_stock ${num} NOT NULL DEFAULT 0,
       notes TEXT,
       active ${intT} NOT NULL DEFAULT 1,
@@ -202,10 +203,12 @@ async function addColumn(table, def) {
 async function init() {
   for (const sql of schema()) await driver.exec(sql);
   await addColumn('users', `role_id ${driver.kind === 'mysql' ? 'INT' : 'INTEGER'}`);
+  await addColumn('products', `barcode ${driver.kind === 'mysql' ? 'VARCHAR(64)' : 'TEXT'}`);
   for (const idx of [
     'CREATE INDEX idx_mov_product ON movements (product_id)',
     'CREATE INDEX idx_mov_date ON movements (date)',
     'CREATE INDEX idx_audit_date ON audit_log (created_at)',
+    'CREATE INDEX idx_products_barcode ON products (barcode)',
   ]) {
     try { await driver.exec(idx); } catch { /* já existe */ }
   }

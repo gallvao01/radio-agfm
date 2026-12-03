@@ -30,7 +30,14 @@ app.use(helmet({
     },
   },
 }));
-app.use(express.json({ limit: '200kb' }));
+// JSON pequeno em todas as rotas, exceto a leitura de embalagem (recebe uma foto).
+const jsonSmall = express.json({ limit: '200kb' });
+app.use((req, res, next) => (req.path === '/api/ai/label' ? next() : jsonSmall(req, res, next)));
+// Leitor de código de barras (ZXing) servido pelo próprio app, para celulares sem leitor nativo.
+app.get('/vendor/zxing.min.js', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=604800');
+  res.sendFile(require.resolve('@zxing/library/umd/index.min.js'));
+});
 app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
 
 // ---------- utilidades ----------
@@ -195,6 +202,7 @@ app.get('/api/me', (req, res) => {
     id: u.id, username: u.username, name: u.name, roleName: u.roleName, permissions: u.permissions,
     allowedCategories: u.categories, mustChangePassword: u.mustChangePassword,
     categories: CATEGORIES.filter((c) => catAllowed(u, c)), units: UNITS, ai: assistant.enabled && can(u, 'ia.usar'),
+    aiLabel: assistant.enabled && can(u, 'produtos.gerenciar'),
   });
 });
 
@@ -247,6 +255,19 @@ async function productsWithStock(user, { includeInactive = false } = {}) {
   });
 }
 
+// Código de barras: só letras, números e hífen. Retorna null se vazio e false se inválido.
+function normalizeBarcode(v) {
+  const s = str(v, 100).replace(/\s/g, '');
+  if (!s) return null;
+  return /^[A-Za-z0-9-]{1,64}$/.test(s) ? s : false;
+}
+
+async function assertBarcodeFree(barcode, exceptId) {
+  if (!barcode) return;
+  const other = await db.get('SELECT id, name FROM products WHERE barcode = ? AND active = 1 AND id <> ?', [barcode, exceptId || 0]);
+  if (other) throw new HttpError(409, `Esse código de barras já está no produto "${other.name}".`);
+}
+
 function validateProduct(body, user) {
   const p = {
     name: str(body.name, 150),
@@ -257,8 +278,10 @@ function validateProduct(body, user) {
     manufacturer: optStr(body.manufacturer, 150),
     min_stock: body.min_stock === '' || body.min_stock == null ? 0 : parseNumber(String(body.min_stock)),
     notes: optStr(body.notes, 2000),
+    barcode: normalizeBarcode(body.barcode),
   };
   if (!p.name) throw new HttpError(400, 'Informe o nome do produto.');
+  if (p.barcode === false) throw new HttpError(400, 'Código de barras inválido: use só letras, números e hífen (até 64).');
   if (!CATEGORIES.includes(p.category)) throw new HttpError(400, 'Categoria inválida.');
   if (!catAllowed(user, p.category)) throw new HttpError(403, 'Seu cargo não tem acesso a essa categoria.');
   if (!UNITS.includes(p.unit)) throw new HttpError(400, 'Unidade inválida.');
@@ -270,16 +293,27 @@ app.get('/api/products', require_('estoque.ver', 'mov.entrada', 'mov.saida', 'hi
   res.json(await productsWithStock(req.user, { includeInactive: req.query.all === '1' }));
 }));
 
+// Busca pelo código de barras lido na câmera.
+app.get('/api/products/by-barcode/:code', require_('estoque.ver', 'mov.entrada', 'mov.saida', 'produtos.gerenciar'), wrap(async (req, res) => {
+  const code = normalizeBarcode(req.params.code);
+  if (!code) throw new HttpError(400, 'Código de barras inválido.');
+  const found = (await productsWithStock(req.user, { includeInactive: true })).filter((p) => p.barcode === code);
+  const product = found.find((p) => p.active) || found[0];
+  if (!product) throw new HttpError(404, 'Nenhum produto com esse código de barras.');
+  res.json(product);
+}));
+
 app.post('/api/products', require_('produtos.gerenciar'), wrap(async (req, res) => {
   const p = validateProduct(req.body, req.user);
   const dup = await db.get('SELECT id FROM products WHERE LOWER(name) = LOWER(?) AND active = 1', [p.name]);
   if (dup) throw new HttpError(409, 'Já existe um produto ativo com esse nome.');
+  await assertBarcodeFree(p.barcode);
   const r = await db.run(
-    `INSERT INTO products (name, category, subtype, unit, active_ingredient, manufacturer, min_stock, notes, active, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-    [p.name, p.category, p.subtype, p.unit, p.active_ingredient, p.manufacturer, p.min_stock, p.notes, nowIso()]
+    `INSERT INTO products (name, category, subtype, unit, active_ingredient, manufacturer, barcode, min_stock, notes, active, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+    [p.name, p.category, p.subtype, p.unit, p.active_ingredient, p.manufacturer, p.barcode, p.min_stock, p.notes, nowIso()]
   );
-  await audit(req, 'produto.criado', `${p.name} (${p.category}, ${p.unit})`);
+  await audit(req, 'produto.criado', `${p.name} (${p.category}, ${p.unit})${p.barcode ? ` código ${p.barcode}` : ''}${req.body.from_ai ? ' — dados lidos da embalagem pela IA' : ''}`);
   res.status(201).json({ id: r.lastInsertRowid });
 }));
 
@@ -296,14 +330,16 @@ app.put('/api/products/:id', require_('produtos.gerenciar'), wrap(async (req, re
   if (active) {
     const dup = await db.get('SELECT id FROM products WHERE LOWER(name) = LOWER(?) AND active = 1 AND id <> ?', [p.name, id]);
     if (dup) throw new HttpError(409, 'Já existe outro produto ativo com esse nome.');
+    await assertBarcodeFree(p.barcode, id);
   }
   await db.run(
     `UPDATE products SET name = ?, category = ?, subtype = ?, unit = ?, active_ingredient = ?, manufacturer = ?,
-            min_stock = ?, notes = ?, active = ? WHERE id = ?`,
-    [p.name, p.category, p.subtype, p.unit, p.active_ingredient, p.manufacturer, p.min_stock, p.notes, active, id]
+            barcode = ?, min_stock = ?, notes = ?, active = ? WHERE id = ?`,
+    [p.name, p.category, p.subtype, p.unit, p.active_ingredient, p.manufacturer, p.barcode, p.min_stock, p.notes, active, id]
   );
   const changes = [];
   if (existing.name !== p.name) changes.push(`nome "${existing.name}" → "${p.name}"`);
+  if ((existing.barcode || null) !== p.barcode) changes.push(`código ${existing.barcode || '—'} → ${p.barcode || '—'}`);
   if (Number(existing.min_stock) !== p.min_stock) changes.push(`mínimo ${Number(existing.min_stock)} → ${p.min_stock}`);
   if (!!existing.active !== !!active) changes.push(active ? 'reativado' : 'desativado');
   await audit(req, 'produto.editado', `${p.name}${changes.length ? `: ${changes.join(', ')}` : ''}`);
@@ -628,6 +664,50 @@ app.post('/api/ai/chat', require_('ia.usar'), aiLimiter, wrap(async (req, res) =
   audit(req, 'ia.pergunta', history[history.length - 1].content.slice(0, 300));
 }));
 
+// Leitura da embalagem por foto: a IA extrai nome, classe, princípio ativo etc. para pré-preencher o cadastro.
+const labelLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 10,
+  keyGenerator: (req) => `u${req.user.id}`,
+  message: { error: 'Muitas fotos seguidas. Aguarde um minuto.' },
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+});
+const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+
+app.post('/api/ai/label', require_('produtos.gerenciar'), labelLimiter, express.json({ limit: '8mb' }), wrap(async (req, res) => {
+  if (!assistant.enabled) throw new HttpError(503, 'A leitura por IA ainda não foi configurada (falta a chave ANTHROPIC_API_KEY no servidor).');
+  const m = /^data:(image\/[a-z]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(req.body.image || ''));
+  if (!m || !IMAGE_TYPES.includes(m[1])) throw new HttpError(400, 'Envie uma foto em JPEG, PNG ou WebP.');
+  if (m[2].length > 7 * 1024 * 1024) throw new HttpError(413, 'Foto grande demais.');
+  let data;
+  try {
+    // Esquema sempre igual (fica em cache na API); a categoria é conferida contra o cargo depois.
+    data = await assistant.readLabel({ mediaType: m[1], base64: m[2], categories: CATEGORIES, allowedCategories: CATEGORIES.filter((c) => catAllowed(req.user, c)), units: UNITS });
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    if (e instanceof ai.LabelError) throw new HttpError(422, e.message);
+    if (e instanceof ai.Anthropic.AuthenticationError) throw new HttpError(503, 'A chave da IA (ANTHROPIC_API_KEY) é inválida. Avise o administrador.');
+    if (e instanceof ai.Anthropic.RateLimitError) throw new HttpError(503, 'A IA está com muitas solicitações agora. Tente de novo em um minuto.');
+    console.error('Erro na leitura de embalagem:', e);
+    throw new HttpError(502, 'A IA não conseguiu ler a foto agora. Tente de novo.');
+  }
+  if (data.codigo_barras) {
+    const code = normalizeBarcode(data.codigo_barras);
+    data.codigo_barras = code || null;
+    if (code) {
+      const existing = await db.get('SELECT id, name FROM products WHERE barcode = ? AND active = 1', [code]);
+      if (existing) data.ja_cadastrado = existing;
+    }
+  }
+  if (!data.ja_cadastrado && data.nome_comercial) {
+    const existing = await db.get('SELECT id, name FROM products WHERE LOWER(name) = LOWER(?) AND active = 1', [data.nome_comercial]);
+    if (existing) data.ja_cadastrado = existing;
+  }
+  await audit(req, 'ia.embalagem', data.nome_comercial ? `Leu "${data.nome_comercial}"` : 'Não reconheceu a embalagem');
+  res.json(data);
+}));
+
 // ---------- administração: cargos ----------
 app.get('/api/permissions', require_('usuarios.gerenciar'), (req, res) => res.json({ permissions: PERMISSIONS, categories: CATEGORIES }));
 
@@ -792,6 +872,7 @@ app.use((err, req, res, next) => {
   if (res.headersSent) return res.end();
   if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
   if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'JSON inválido.' });
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Dados grandes demais para enviar.' });
   console.error(err);
   res.status(500).json({ error: 'Erro interno. Tente novamente.' });
 });

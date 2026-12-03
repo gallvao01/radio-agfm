@@ -15,7 +15,7 @@ const ACTIONS = {
   login: 'Entrou no sistema', 'login.falhou': 'Tentativa de login falhou', 'senha.trocada': 'Trocou a senha',
   'produto.criado': 'Cadastrou produto', 'produto.editado': 'Editou produto',
   'entrada.registrada': 'Registrou entrada', 'saida.registrada': 'Registrou saída', 'movimentacao.cancelada': 'Cancelou movimentação',
-  'historico.exportado': 'Exportou planilha', 'backup.baixado': 'Baixou backup', 'ia.pergunta': 'Perguntou à IA',
+  'historico.exportado': 'Exportou planilha', 'backup.baixado': 'Baixou backup', 'ia.pergunta': 'Perguntou à IA', 'ia.embalagem': 'Leu embalagem com IA',
   'usuario.criado': 'Criou usuário', 'usuario.editado': 'Editou usuário',
   'cargo.criado': 'Criou cargo', 'cargo.editado': 'Editou cargo', 'cargo.excluido': 'Excluiu cargo',
 };
@@ -315,9 +315,12 @@ async function renderMovement(main, params) {
         ${allowedTypes.includes('entrada') ? '<button type="button" data-type="entrada" class="entrada">↓ Entrada</button>' : ''}
         ${allowedTypes.includes('saida') ? '<button type="button" data-type="saida" class="saida">↑ Saída</button>' : ''}
       </div>
-      <label>Produto *
-        <select name="product_id" required><option value="">Selecione…</option>${options}</select>
-      </label>
+      <div class="field-row">
+        <label>Produto *
+          <select name="product_id" required><option value="">Selecione…</option>${options}</select>
+        </label>
+        <button type="button" class="btn" id="mov-scan" aria-label="Escanear código de barras do produto">📷</button>
+      </div>
       <div id="stock-hint" class="stock-hint" hidden></div>
       <div class="grid2">
         <label>Quantidade *<div class="qty-wrap"><input name="quantity" inputmode="decimal" required placeholder="0" autocomplete="off"><span class="unit" id="qty-unit"></span></div></label>
@@ -353,6 +356,23 @@ async function renderMovement(main, params) {
   };
   form.querySelectorAll('.type-switch button').forEach((b) => b.addEventListener('click', () => setType(b.dataset.type)));
   form.product_id.addEventListener('change', updateHint);
+  $('#mov-scan').addEventListener('click', async () => {
+    const code = await openScanner();
+    if (!code) return;
+    formError(form, '');
+    try {
+      const p = await api(`/products/by-barcode/${encodeURIComponent(code)}`);
+      if (!state.products.some((x) => x.id === p.id)) throw new Error(`O produto "${p.name}" está inativo.`);
+      form.product_id.value = p.id;
+      updateHint();
+      toast(`${p.name} selecionado.`);
+      form.quantity.focus();
+    } catch (e) {
+      const notFound = /Nenhum produto/.test(e.message);
+      formError(form, notFound ? `Código ${code} não está cadastrado.${can('produtos.gerenciar') ? ' Use "Cadastrar novo produto".' : ''}` : e.message);
+      if (notFound && can('produtos.gerenciar')) form.querySelector('.actions a').href = `#/estoque?novo=1&codigo=${encodeURIComponent(code)}`;
+    }
+  });
   if (preselect) form.product_id.value = preselect;
   setType(type);
 
@@ -387,7 +407,7 @@ async function renderStock(main, params) {
     ${mobileUserBar()}
     <div class="page-head">
       <div><h1>Estoque</h1><p class="muted">Produtos cadastrados e saldo atual.</p></div>
-      ${can('produtos.gerenciar') ? '<button class="btn primary" id="btn-new-product">+ Novo produto</button>' : ''}
+      <div><button class="btn" id="btn-scan-stock">📷 Escanear código</button> ${can('produtos.gerenciar') ? '<button class="btn primary" id="btn-new-product">+ Novo produto</button>' : ''}</div>
     </div>
     <div class="card">
       <div class="filters">
@@ -408,12 +428,12 @@ async function renderStock(main, params) {
     const list = all.filter((p) => (inactive || p.active)
       && (!cat || p.category === cat)
       && (!low || p.low)
-      && (!q || [p.name, p.subtype, p.active_ingredient, p.manufacturer].some((v) => (v || '').toLowerCase().includes(q))));
+      && (!q || [p.name, p.subtype, p.active_ingredient, p.manufacturer, p.barcode].some((v) => (v || '').toLowerCase().includes(q))));
     $('#stock-list').innerHTML = list.length ? `<div class="table-wrap"><table>
       <thead><tr><th>Produto</th><th>Categoria</th><th class="num">Estoque</th><th class="num">Mínimo</th><th class="num">Entradas</th><th class="num">Saídas</th><th></th></tr></thead>
       <tbody>${list.map((p) => `<tr>
         <td><strong>${esc(p.name)}</strong>${!p.active ? ' <span class="tag off">inativo</span>' : ''}
-          <div class="small muted">${esc([p.subtype, p.active_ingredient, p.manufacturer].filter(Boolean).join(' · '))}</div></td>
+          <div class="small muted">${esc([p.subtype, p.active_ingredient, p.manufacturer, p.barcode && `cód. ${p.barcode}`].filter(Boolean).join(' · '))}</div></td>
         <td><span class="tag cat">${esc(p.category)}</span></td>
         <td class="num">${p.low ? `<span class="tag low">${fmt(p.stock)} ${esc(p.unit)}</span>` : `<strong>${fmt(p.stock)}</strong> ${esc(p.unit)}`}</td>
         <td class="num muted">${p.min_stock ? fmt(p.min_stock) : '—'}</td>
@@ -432,10 +452,37 @@ async function renderStock(main, params) {
     const id = e.target.closest('[data-edit]')?.dataset.edit;
     if (id) openProduct(all.find((p) => String(p.id) === id));
   });
-  if (params.get('novo') && can('produtos.gerenciar')) openProduct(null);
+  $('#btn-scan-stock').addEventListener('click', async () => {
+    const code = await openScanner();
+    if (code) handleScannedCode(code);
+  });
+  if (params.get('novo') && can('produtos.gerenciar')) openProduct(null, { barcode: params.get('codigo') || '' });
 }
 
-function openProduct(p) {
+// Depois de escanear em Estoque: produto conhecido vai para movimentar; código novo abre o cadastro.
+async function handleScannedCode(code) {
+  try {
+    const p = await api(`/products/by-barcode/${encodeURIComponent(code)}`);
+    if (p.active && (can('mov.entrada') || can('mov.saida'))) {
+      toast(`${p.name}: saldo ${fmt(p.stock)} ${p.unit}.`);
+      location.hash = `#/movimentar?produto=${p.id}`;
+    } else if (can('produtos.gerenciar')) {
+      openProduct(p);
+    } else {
+      toast(`${p.name}: saldo ${fmt(p.stock)} ${p.unit}.`);
+    }
+  } catch (e) {
+    if (!/Nenhum produto/.test(e.message)) { toast(e.message, true); return; }
+    if (can('produtos.gerenciar')) {
+      openProduct(null, { barcode: code });
+      toast('Código novo. Complete o cadastro (dá para ler a embalagem com IA).');
+    } else {
+      toast(`Nenhum produto com o código ${code}.`, true);
+    }
+  }
+}
+
+function openProduct(p, preset = {}) {
   const d = $('#dlg-product');
   const f = $('#product-form');
   f.reset();
@@ -445,13 +492,18 @@ function openProduct(p) {
   $('#product-title').textContent = p ? 'Editar produto' : 'Novo produto';
   $('#product-active-wrap').hidden = !p;
   f.dataset.id = p ? p.id : '';
+  f.dataset.fromAi = '';
+  f.querySelectorAll('.ai-filled').forEach((el) => el.classList.remove('ai-filled'));
+  $('#ai-label-box').hidden = !(state.me.aiLabel && !p);
+  $('#label-status').hidden = true;
   if (p) {
-    ['name', 'category', 'subtype', 'unit', 'active_ingredient', 'manufacturer', 'notes'].forEach((k) => { f[k].value = p[k] || ''; });
+    ['name', 'category', 'subtype', 'unit', 'active_ingredient', 'manufacturer', 'barcode', 'notes'].forEach((k) => { f[k].value = p[k] || ''; });
     f.min_stock.value = p.min_stock ? String(p.min_stock).replace('.', ',') : '';
     f.active.checked = p.active;
   } else {
     f.category.value = state.me.categories.includes('Defensivo') ? 'Defensivo' : state.me.categories[0];
     f.unit.value = f.category.value === 'Grão' ? 'sc' : 'L';
+    f.barcode.value = preset.barcode || '';
   }
   const toggle = () => f.querySelectorAll('.defensivo-only').forEach((el) => { el.hidden = f.category.value !== 'Defensivo'; });
   f.category.onchange = () => {
@@ -468,6 +520,7 @@ $('#product-form').addEventListener('submit', (e) => {
   const body = Object.fromEntries(new FormData(f));
   const id = f.dataset.id;
   if (id) body.active = f.active.checked;
+  if (f.dataset.fromAi) body.from_ai = true;
   submitting(f, async () => {
     await api(id ? `/products/${id}` : '/products', { method: id ? 'PUT' : 'POST', body });
     $('#dlg-product').close();
@@ -475,6 +528,247 @@ $('#product-form').addEventListener('submit', (e) => {
     if (location.hash.includes('novo=1')) location.hash = '#/estoque'; else route();
   });
 });
+
+// ---------- câmera: código de barras ----------
+// Usa o leitor nativo do navegador (Chrome/Android) quando existe; senão, a biblioteca ZXing.
+const scanner = { stream: null, timer: null, resolve: null, active: false };
+const SCAN_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf', 'qr_code', 'data_matrix'];
+
+function loadZxing() {
+  if (window.ZXing) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = '/vendor/zxing.min.js';
+    el.onload = resolve;
+    el.onerror = () => reject(new Error('Não foi possível carregar o leitor de código de barras.'));
+    document.head.appendChild(el);
+  });
+}
+
+async function makeDecoder() {
+  if ('BarcodeDetector' in window) {
+    try {
+      const supported = await window.BarcodeDetector.getSupportedFormats();
+      const formats = SCAN_FORMATS.filter((f) => supported.includes(f));
+      if (formats.length) {
+        const detector = new window.BarcodeDetector({ formats });
+        return async (video) => (await detector.detect(video))[0]?.rawValue || null;
+      }
+    } catch { /* usa o ZXing */ }
+  }
+  await loadZxing();
+  const Z = window.ZXing;
+  const F = Z.BarcodeFormat;
+  const hints = new Map();
+  hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF, F.QR_CODE, F.DATA_MATRIX]);
+  hints.set(Z.DecodeHintType.TRY_HARDER, true);
+  const reader = new Z.MultiFormatReader();
+  reader.setHints(hints);
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  return async (video) => {
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    if (!vw || !vh) return null;
+    // Lê só a faixa central (onde fica a moldura), reduzida: mais rápido no celular.
+    const cw = Math.round(vw * 0.85);
+    const ch = Math.round(vh * 0.5);
+    const scale = Math.min(1, 1000 / cw);
+    canvas.width = Math.round(cw * scale);
+    canvas.height = Math.round(ch * scale);
+    ctx.drawImage(video, (vw - cw) / 2, (vh - ch) / 2, cw, ch, 0, 0, canvas.width, canvas.height);
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const lum = new Uint8ClampedArray(canvas.width * canvas.height);
+    for (let i = 0, j = 0; i < data.length; i += 4, j++) lum[j] = (data[i] * 299 + data[i + 1] * 587 + data[i + 2] * 114) / 1000;
+    try {
+      const bitmap = new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.RGBLuminanceSource(lum, canvas.width, canvas.height)));
+      return reader.decode(bitmap).getText();
+    } catch {
+      return null;
+    } finally {
+      reader.reset();
+    }
+  };
+}
+
+function scanStatus(msg, isError = false) {
+  const el = $('#scan-status');
+  el.textContent = msg;
+  el.classList.toggle('error', isError);
+}
+
+function stopScanner() {
+  scanner.active = false;
+  clearTimeout(scanner.timer);
+  scanner.stream?.getTracks().forEach((t) => t.stop());
+  scanner.stream = null;
+  $('#scan-video').srcObject = null;
+}
+
+function finishScan(code) {
+  if (!scanner.resolve) return;
+  const resolve = scanner.resolve;
+  scanner.resolve = null;
+  stopScanner();
+  if ($('#dlg-scan').open) $('#dlg-scan').close();
+  resolve(code || null);
+}
+
+function openScanner() {
+  const d = $('#dlg-scan');
+  d.classList.remove('ok');
+  $('#scan-manual').reset();
+  scanStatus('Abrindo a câmera…');
+  d.showModal();
+  const result = new Promise((resolve) => { scanner.resolve = resolve; });
+  startCamera();
+  return result;
+}
+
+async function startCamera() {
+  const video = $('#scan-video');
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+    scanStatus('A câmera só funciona com o site aberto em HTTPS. Digite o número do código abaixo.', true);
+    return;
+  }
+  try {
+    scanner.stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false,
+    });
+    if (!scanner.resolve) { stopScanner(); return; } // fechou enquanto pedia permissão
+    video.srcObject = scanner.stream;
+    await video.play();
+    scanStatus('Aponte para o código de barras da embalagem.');
+    const decode = await makeDecoder();
+    scanner.active = true;
+    const tick = async () => {
+      if (!scanner.active) return;
+      let code = null;
+      try { code = await decode(video); } catch { /* quadro ruim; tenta o próximo */ }
+      if (!scanner.active) return;
+      if (code) {
+        $('#dlg-scan').classList.add('ok');
+        navigator.vibrate?.(80);
+        scanStatus(`Código lido: ${code}`);
+        setTimeout(() => finishScan(code.trim()), 250);
+        scanner.active = false;
+        return;
+      }
+      scanner.timer = setTimeout(tick, 120);
+    };
+    tick();
+  } catch (e) {
+    const msg = e.name === 'NotAllowedError' ? 'Permissão da câmera negada. Libere a câmera para este site nas configurações do navegador, ou digite o código abaixo.'
+      : e.name === 'NotFoundError' ? 'Nenhuma câmera encontrada. Digite o código abaixo.'
+        : `Não foi possível usar a câmera (${e.message}). Digite o código abaixo.`;
+    scanStatus(msg, true);
+  }
+}
+
+$('#scan-close').addEventListener('click', () => finishScan(null));
+$('#dlg-scan').addEventListener('close', () => finishScan(null));
+$('#scan-manual').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const code = e.target.code.value.replace(/\s/g, '');
+  if (code) finishScan(code);
+});
+
+// Escanear dentro do cadastro de produto.
+$('#btn-scan-barcode').addEventListener('click', async () => {
+  const f = $('#product-form');
+  const code = await openScanner();
+  if (!code) return;
+  f.barcode.value = code;
+  formError(f, '');
+  try {
+    const other = await api(`/products/by-barcode/${encodeURIComponent(code)}`);
+    if (String(other.id) !== f.dataset.id && other.active) formError(f, `Atenção: esse código já está no produto "${other.name}".`);
+  } catch { /* código livre */ }
+});
+
+// ---------- IA: ler a embalagem por foto ----------
+// Reduz a foto no próprio celular antes de enviar (mais rápido e mais barato), sem usar URLs blob:.
+async function photoToDataUrl(file, max = 1600) {
+  let source;
+  let w;
+  let h;
+  try {
+    source = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    w = source.width; h = source.height;
+  } catch {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(new Error('Não foi possível abrir a foto.'));
+      r.readAsDataURL(file);
+    });
+    source = await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Formato de foto não suportado. Use JPEG ou PNG.'));
+      img.src = dataUrl;
+    });
+    w = source.naturalWidth; h = source.naturalHeight;
+  }
+  const scale = Math.min(1, max / Math.max(w, h));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(w * scale);
+  canvas.height = Math.round(h * scale);
+  canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+  source.close?.();
+  return canvas.toDataURL('image/jpeg', 0.85);
+}
+
+function labelStatus(msg, { error = false, thumb } = {}) {
+  const box = $('#label-status');
+  box.hidden = false;
+  box.classList.toggle('error', error);
+  if (thumb) $('#label-thumb').src = thumb;
+  $('#label-msg').textContent = msg;
+}
+
+$('#btn-read-label').addEventListener('click', () => $('#label-file').click());
+$('#label-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const f = $('#product-form');
+  const btn = $('#btn-read-label');
+  btn.disabled = true;
+  formError(f, '');
+  try {
+    const image = await photoToDataUrl(file);
+    labelStatus('Lendo a embalagem…', { thumb: image });
+    const d = await api('/ai/label', { method: 'POST', body: { image } });
+    const filled = [];
+    const set = (field, value) => {
+      if (!value) return;
+      f[field].value = value;
+      f[field].classList.add('ai-filled');
+      filled.push(field);
+    };
+    if (d.categoria && state.me.categories.includes(d.categoria)) { f.category.value = d.categoria; f.category.onchange(); }
+    set('name', d.nome_comercial);
+    set('subtype', d.classe);
+    set('active_ingredient', d.principio_ativo);
+    set('manufacturer', d.fabricante);
+    if (d.unidade && state.me.units.includes(d.unidade)) set('unit', d.unidade);
+    if (d.codigo_barras && !f.barcode.value) set('barcode', d.codigo_barras);
+    const extra = [d.conteudo_embalagem && `Embalagem: ${d.conteudo_embalagem}`, d.registro_mapa && `Registro MAPA: ${d.registro_mapa}`].filter(Boolean).join('. ');
+    if (extra && !f.notes.value.includes(extra)) set('notes', f.notes.value ? `${f.notes.value}\n${extra}` : extra);
+    f.dataset.fromAi = '1';
+    let msg = filled.length ? 'Pronto! Confira os campos destacados antes de salvar.' : 'Não consegui ler os dados. Tente outra foto, de frente e com boa luz.';
+    if (d.observacao) msg += ` ${d.observacao}`;
+    labelStatus(msg, { error: !filled.length });
+    if (d.ja_cadastrado) formError(f, `Atenção: parece que esse produto já está cadastrado como "${d.ja_cadastrado.name}".`);
+  } catch (ex) {
+    labelStatus(ex.message, { error: true });
+  } finally {
+    btn.disabled = false;
+  }
+});
+$('#product-form').addEventListener('input', (e) => e.target.classList?.remove('ai-filled'));
 
 // ---------- histórico ----------
 async function renderHistory(main, params) {
