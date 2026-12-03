@@ -981,38 +981,66 @@ $('#cancel-form').addEventListener('submit', (e) => {
   });
 });
 
-// ---------- relatórios (tela para ler no celular e imprimir em A4 / salvar PDF) ----------
+// ---------- relatórios (documento para ler no celular e imprimir em A4 / salvar PDF) ----------
 const PRINT_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V3h10v6M7 18H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M7 14h10v7H7z"/></svg>';
 const REPORT_ICON = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6M9 9h1"/></svg>';
 const reportCan = { estoque: () => can('estoque.ver'), historico: () => can('historico.ver'), rastreio: () => can('auditoria.ver') };
+const nowBR = () => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
+// Número do documento: data e hora da emissão (ajuda a identificar a versão impressa).
+const docNumber = (prefix) => `${prefix}-${new Date().toLocaleString('sv-SE', { timeZone: 'America/Sao_Paulo' }).replace(/\D/g, '').slice(0, 12)}`;
 
-function reportShell({ title, meta, wide, body, back }) {
-  const now = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
+function docShell({ title, code, wide, meta, scope, summary, sections, notes, back }) {
   return `
     <div class="report-toolbar">
       <a class="btn" href="${back}">← Voltar</a>
       <button class="btn primary" type="button" id="btn-print">${PRINT_ICON} Imprimir ou salvar PDF</button>
     </div>
-    <article class="report ${wide ? 'wide' : ''}">
-      <header class="rp-head">
-        <img src="icon.svg" alt="" width="44" height="44">
-        <div>
-          <div class="rp-farm">Fazenda Leiria</div>
-          <h1>${esc(title)}</h1>
-          <div class="rp-meta">${meta ? `${meta} · ` : ''}Emitido por ${esc(state.me.name)} em ${now}</div>
+    <div class="paper-wrap">
+    <article class="doc ${wide ? 'wide' : ''}">
+      <header class="doc-head">
+        <div class="doc-brand">
+          <img src="icon.svg" alt="" width="38" height="38">
+          <div><div class="doc-farm">Fazenda Leiria</div><div class="doc-sys">Controle de Estoque</div></div>
         </div>
+        <dl class="doc-meta">
+          <div><dt>Documento</dt><dd>${esc(code)}</dd></div>
+          ${meta.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join('')}
+          <div><dt>Emitido por</dt><dd>${esc(state.me.name)}</dd></div>
+          <div><dt>Emissão</dt><dd>${nowBR()}</dd></div>
+        </dl>
       </header>
-      ${body}
-      <footer class="rp-sign">
-        <div><span>Conferido por</span></div>
-        <div><span>Assinatura</span></div>
-        <div><span>Data</span></div>
+      <div class="doc-titlebar">
+        <h1>${esc(title)}</h1>
+        ${scope ? `<p>${scope}</p>` : ''}
+      </div>
+      <div class="doc-summary">${summary.map((k) => `<div class="${k.tone ? `t-${k.tone}` : ''}"><span>${esc(k.label)}</span><strong>${k.value}</strong></div>`).join('')}</div>
+      ${sections.map((sec, i) => `<section class="doc-sec">
+        <h2><span>${i + 1}</span>${esc(sec.title)}${sec.count != null ? `<small>${sec.count}</small>` : ''}</h2>
+        ${sec.html}
+      </section>`).join('')}
+      ${notes ? `<p class="doc-notes"><strong>Observações:</strong> ${notes}</p>` : ''}
+      <footer class="doc-sign">
+        <div><i></i><span>Responsável pela conferência</span></div>
+        <div><i></i><span>Assinatura</span></div>
+        <div><i></i><span>Data</span></div>
       </footer>
-    </article>`;
+      <p class="doc-foot">Documento emitido pelo sistema de Controle de Estoque da Fazenda Leiria · ${esc(code)}</p>
+    </article>
+    </div>`;
 }
 
-const rpKpis = (items) => `<div class="rp-kpis">${items.map((k) => `<div class="rp-kpi ${k.tone || ''}"><span>${esc(k.label)}</span><strong>${k.value}</strong></div>`).join('')}</div>`;
-const rpProductCell = (p) => `<strong>${esc(p.name)}</strong>${[p.subtype, p.active_ingredient, p.manufacturer].filter(Boolean).length ? `<div class="rp-sub">${esc([p.subtype, p.active_ingredient, p.manufacturer].filter(Boolean).join(' · '))}</div>` : ''}`;
+// Tabela com colunas de largura fixa (proporções corretas na tela e no papel).
+// cols: [{ h, w (mm ou %), num, cls }]; rows: html de <tr>
+function docTable(cols, body, { compact } = {}) {
+  return `<table class="doc-table stack${compact ? ' compact' : ''}">
+    <colgroup>${cols.map((c) => `<col${c.w ? ` width="${c.w}"` : ''}>`).join('')}</colgroup>
+    <thead><tr>${cols.map((c) => `<th class="${c.num ? 'num' : ''} ${c.cls || ''}">${c.h}</th>`).join('')}</tr></thead>
+    ${body}
+  </table>`;
+}
+const stTag = (tone, text) => `<span class="st st-${tone}">${text}</span>`;
+const prodLine = (p) => `<span class="p-name">${esc(p.name)}</span>${[p.subtype, p.active_ingredient].filter(Boolean).length ? `<span class="p-sub">${esc([p.subtype, p.active_ingredient].filter(Boolean).join(' · '))}</span>` : ''}`;
+const describePeriod = (f) => (f.get('from') || f.get('to') ? `${f.get('from') ? fmtDate(f.get('from')) : 'início'} a ${f.get('to') ? fmtDate(f.get('to')) : fmtDate(today())}` : 'Todo o período');
 
 async function renderReport(main, params) {
   const tipo = reportCan[params.get('tipo')] ? params.get('tipo') : 'estoque';
@@ -1022,100 +1050,130 @@ async function renderReport(main, params) {
 
   if (tipo === 'estoque') {
     const products = await api('/products');
-    const situ = (p) => (p.stock <= 0 ? ['Zerado', 'danger'] : p.low ? ['Abaixo do mínimo', 'warn'] : ['OK', 'ok']);
-    const attention = products.filter((p) => p.stock <= 0 || p.low);
-    const grains = products.filter((p) => p.category === 'Grão');
+    const situ = (p) => (p.stock <= 0 ? stTag('danger', 'Zerado') : p.low ? stTag('warn', 'Abaixo do mínimo') : stTag('ok', 'Regular'));
+    const attention = products.filter((p) => p.stock <= 0 || p.low).sort((a, b) => a.stock - b.stock);
     const cats = [...new Set(products.map((p) => p.category))];
-    main.innerHTML = reportShell({
-      title: 'Relatório de estoque',
-      meta: `Posição em ${fmtDate(today())}`,
+    const grains = products.filter((p) => p.category === 'Grão');
+    const nLow = products.filter((p) => p.low && p.stock > 0).length;
+    const nZero = products.filter((p) => p.stock <= 0).length;
+    main.innerHTML = docShell({
+      title: 'Relatório de Posição de Estoque',
+      code: docNumber('EST'),
+      meta: [['Posição em', fmtDate(today())]],
+      scope: `Saldo de todos os produtos ativos${state.me.allowedCategories ? ` (categorias: ${esc(state.me.categories.join(', '))})` : ''}, calculado a partir das entradas e saídas válidas.`,
       back: '#/estoque',
-      body: `
-        ${rpKpis([
-          ...grains.map((g) => ({ label: `${g.name} em estoque`, value: `${fmt(g.stock)} ${esc(g.unit)}` })),
-          { label: 'Produtos ativos', value: fmt(products.length) },
-          { label: 'Abaixo do mínimo', value: fmt(products.filter((p) => p.low && p.stock > 0).length), tone: products.some((p) => p.low && p.stock > 0) ? 'warn' : '' },
-          { label: 'Zerados', value: fmt(products.filter((p) => p.stock <= 0).length), tone: products.some((p) => p.stock <= 0) ? 'danger' : '' },
-        ])}
-        <section class="rp-section">
-          <h2>Precisam de atenção</h2>
-          ${attention.length ? `<table class="rp-table stack"><thead><tr><th>Produto</th><th class="num">Estoque</th><th class="num">Mínimo</th><th>Situação</th></tr></thead><tbody>
-            ${attention.map((p) => { const [t, tone] = situ(p); return `<tr><td>${rpProductCell(p)}</td><td class="num"><strong>${fmt(p.stock)} ${esc(p.unit)}</strong></td><td class="num">${p.min_stock ? `${fmt(p.min_stock)} ${esc(p.unit)}` : '—'}</td><td><span class="rp-tag ${tone}">${t}</span></td></tr>`; }).join('')}
-          </tbody></table>` : '<p class="rp-ok">Todos os produtos estão acima do estoque mínimo.</p>'}
-        </section>
-        <section class="rp-section">
-          <h2>Posição do estoque por produto</h2>
-          <table class="rp-table stack"><thead><tr><th>Produto</th><th class="num">Estoque</th><th class="num">Mínimo</th><th>Situação</th><th class="num">Total entradas</th><th class="num">Total saídas</th><th>Última mov.</th></tr></thead>
-          ${cats.map((c) => `<tbody><tr class="rp-group"><td colspan="7">${esc(c)}</td></tr>
-            ${products.filter((p) => p.category === c).map((p) => { const [t, tone] = situ(p); return `<tr>
-              <td>${rpProductCell(p)}</td>
-              <td class="num"><strong>${fmt(p.stock)} ${esc(p.unit)}</strong></td>
+      summary: [
+        ...grains.map((g) => ({ label: `${g.name}`, value: `${fmt(g.stock)} <small>${esc(g.unit)}</small>` })),
+        { label: 'Produtos ativos', value: fmt(products.length) },
+        { label: 'Abaixo do mínimo', value: fmt(nLow), tone: nLow ? 'warn' : '' },
+        { label: 'Zerados', value: fmt(nZero), tone: nZero ? 'danger' : '' },
+      ],
+      sections: [
+        {
+          title: 'Itens que precisam de reposição',
+          count: attention.length ? plural(attention.length, 'item', 'itens') : null,
+          html: attention.length ? docTable([
+            { h: 'Produto' }, { h: 'Categoria', w: '15%' }, { h: 'Estoque', w: '13%', num: 1 }, { h: 'Mínimo', w: '13%', num: 1 }, { h: 'Repor até o mínimo', w: '17%', num: 1 },
+          ], `<tbody>${attention.map((p) => `<tr>
+              <td>${prodLine(p)}</td><td>${esc(p.category)}</td>
+              <td class="num ${p.stock <= 0 ? 'c-danger' : 'c-warn'}">${fmt(p.stock)} ${esc(p.unit)}</td>
               <td class="num">${p.min_stock ? `${fmt(p.min_stock)} ${esc(p.unit)}` : '—'}</td>
-              <td><span class="rp-tag ${tone}">${t}</span></td>
-              <td class="num">${fmt(p.entradas)}</td>
-              <td class="num">${fmt(p.saidas)}</td>
-              <td>${p.lastDate ? fmtDate(p.lastDate) : '—'}</td></tr>`; }).join('')}</tbody>`).join('')}
-          </table>
-          <p class="rp-note">Estoque = entradas − saídas válidas. Lançamentos cancelados não contam.</p>
-        </section>`,
+              <td class="num"><strong>${p.min_stock ? `${fmt(Math.max(0, Math.round((p.min_stock - p.stock) * 1000) / 1000))} ${esc(p.unit)}` : '—'}</strong></td></tr>`).join('')}</tbody>`)
+            : '<p class="doc-empty">Nenhum produto abaixo do estoque mínimo.</p>',
+        },
+        {
+          title: 'Posição do estoque por produto',
+          count: plural(products.length, 'produto', 'produtos'),
+          html: docTable([
+            { h: 'Produto' }, { h: 'Estoque', w: '15%', num: 1 }, { h: 'Mínimo', w: '13%', num: 1 }, { h: 'Situação', w: '17%' }, { h: 'Última mov.', w: '13%', cls: 'c' },
+          ], cats.map((c) => { const list = products.filter((p) => p.category === c); return `<tbody>
+              <tr class="grp"><td colspan="5">${esc(c)} <span>${plural(list.length, 'item', 'itens')}</span></td></tr>
+              ${list.map((p) => `<tr>
+                <td>${prodLine(p)}</td>
+                <td class="num"><strong>${fmt(p.stock)}</strong> ${esc(p.unit)}</td>
+                <td class="num">${p.min_stock ? `${fmt(p.min_stock)} ${esc(p.unit)}` : '—'}</td>
+                <td>${situ(p)}</td>
+                <td class="c">${p.lastDate ? fmtDate(p.lastDate) : '—'}</td></tr>`).join('')}</tbody>`; }).join('')),
+        },
+      ],
+      notes: 'Estoque = entradas − saídas registradas no sistema. Lançamentos cancelados não entram no saldo. Confira fisicamente os itens da seção 1 antes de emitir pedidos de compra.',
     });
   }
 
   if (tipo === 'historico') {
     const [rows, products] = await Promise.all([api(`/movements?limit=2000&${filters}`), api('/products?all=1')]);
     const values = can('valores.ver');
-    const desc = [];
     const prod = products.find((p) => String(p.id) === filters.get('product_id'));
-    if (prod) desc.push(prod.name);
-    if (filters.get('category')) desc.push(`categoria ${filters.get('category')}`);
-    if (filters.get('type')) desc.push(filters.get('type') === 'entrada' ? 'só entradas' : 'só saídas');
-    if (filters.get('from') || filters.get('to')) desc.push(`de ${filters.get('from') ? fmtDate(filters.get('from')) : 'início'} a ${filters.get('to') ? fmtDate(filters.get('to')) : fmtDate(today())}`);
-    if (filters.get('canceled') === '1') desc.push('inclui canceladas');
+    const scope = [
+      prod ? `Produto: <strong>${esc(prod.name)}</strong>` : '',
+      filters.get('category') ? `Categoria: <strong>${esc(filters.get('category'))}</strong>` : '',
+      filters.get('type') ? `Tipo: <strong>${filters.get('type') === 'entrada' ? 'somente entradas' : 'somente saídas'}</strong>` : '',
+      filters.get('canceled') === '1' ? 'Inclui lançamentos cancelados' : '',
+    ].filter(Boolean).join(' · ');
     const live = rows.filter((r) => !r.canceled);
+    const anyCanceled = rows.length !== live.length;
     const totals = new Map();
     for (const r of live) {
-      const t = totals.get(r.product_id) || { name: r.product_name, unit: r.unit, e: 0, s: 0 };
+      const t = totals.get(r.product_id) || { name: r.product_name, category: r.category, unit: r.unit, e: 0, s: 0, n: 0 };
       t[r.type === 'entrada' ? 'e' : 's'] += Number(r.quantity);
+      t.n++;
       totals.set(r.product_id, t);
     }
-    const tot = [...totals.values()].sort((a, b) => a.name.localeCompare(b.name));
+    const tot = [...totals.values()].sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
     const sumValue = live.reduce((a, r) => a + (r.unit_price == null ? 0 : Number(r.unit_price) * Number(r.quantity)), 0);
-    main.innerHTML = reportShell({
-      title: 'Relatório de movimentações',
-      meta: desc.length ? esc(desc.join(' · ')) : 'Todos os lançamentos',
+    // Larguras somam 100%: o que sobra (sem valores / sem canceladas) vai para Produto e Origem/destino.
+    const spare = (values ? 0 : 17) + (anyCanceled ? 0 : 11);
+    const cols = [
+      { h: 'Data', w: '8%', cls: 'c' }, { h: 'Tipo', w: '6%' }, { h: 'Produto', w: `${19 + Math.round(spare * 0.55)}%` },
+      { h: 'Quantidade', w: '9%', num: 1 }, { h: 'Origem / destino', w: `${15 + Math.round(spare * 0.45)}%` }, { h: 'NF / lote', w: '10%' },
+      ...(values ? [{ h: 'Valor unit.', w: '8%', num: 1 }, { h: 'Valor total', w: '9%', num: 1 }] : []),
+      { h: 'Responsável', w: '11%' },
+      ...(anyCanceled ? [{ h: 'Situação', w: '11%' }] : []),
+    ];
+    main.innerHTML = docShell({
+      title: 'Relatório de Movimentações de Estoque',
+      code: docNumber('MOV'),
       wide: true,
+      meta: [['Período', describePeriod(filters)]],
+      scope: scope || 'Todas as entradas e saídas válidas do período.',
       back: `#/historico?${filters}`,
-      body: `
-        ${rpKpis([
-          { label: 'Lançamentos', value: fmt(live.length) },
-          { label: 'Entradas', value: fmt(live.filter((r) => r.type === 'entrada').length) },
-          { label: 'Saídas', value: fmt(live.filter((r) => r.type === 'saida').length) },
-          ...(rows.length - live.length ? [{ label: 'Canceladas', value: fmt(rows.length - live.length), tone: 'danger' }] : []),
-          ...(values && sumValue ? [{ label: 'Valor lançado', value: money(sumValue) }] : []),
-        ])}
-        ${rows.length >= 2000 ? '<p class="rp-note">Mostrando os 2000 lançamentos mais recentes. Use um período menor para ver todos.</p>' : ''}
-        <section class="rp-section">
-          <h2>Totais por produto</h2>
-          ${tot.length ? `<table class="rp-table stack"><thead><tr><th>Produto</th><th class="num">Entradas</th><th class="num">Saídas</th><th class="num">Entradas − saídas</th></tr></thead><tbody>
-            ${tot.map((t) => `<tr><td><strong>${esc(t.name)}</strong></td><td class="num">${fmt(t.e)} ${esc(t.unit)}</td><td class="num">${fmt(t.s)} ${esc(t.unit)}</td><td class="num"><strong>${fmt(Math.round((t.e - t.s) * 1000) / 1000)} ${esc(t.unit)}</strong></td></tr>`).join('')}
-          </tbody></table>` : '<p class="rp-note">Nenhum lançamento no período.</p>'}
-        </section>
-        <section class="rp-section">
-          <h2>Lançamentos</h2>
-          ${rows.length ? `<table class="rp-table stack"><thead><tr><th>Data</th><th>Tipo</th><th>Produto</th><th class="num">Quantidade</th><th>Origem / destino</th><th>NF / lote</th>${values ? '<th class="num">Valor unit.</th>' : ''}<th>Lançado por</th><th>Situação</th></tr></thead><tbody>
-            ${rows.map((r) => `<tr class="${r.canceled ? 'rp-canceled' : ''}">
-              <td class="nowrap">${fmtDate(r.date)}</td>
-              <td><span class="rp-tag ${r.type}">${r.type === 'entrada' ? 'Entrada' : 'Saída'}</span></td>
-              <td><strong>${esc(r.product_name)}</strong>${r.notes ? `<div class="rp-sub">${esc(r.notes)}</div>` : ''}</td>
-              <td class="num"><strong>${r.type === 'saida' ? '−' : '+'}${fmt(r.quantity)} ${esc(r.unit)}</strong></td>
-              <td>${esc(r.counterpart || '—')}${r.field ? `<div class="rp-sub">${esc(r.field)}</div>` : ''}</td>
-              <td>${esc(r.invoice || '—')}${r.lot ? `<div class="rp-sub">lote ${esc(r.lot)}</div>` : ''}</td>
-              ${values ? `<td class="num">${money(r.unit_price)}</td>` : ''}
+      summary: [
+        { label: 'Lançamentos', value: fmt(live.length) },
+        { label: 'Entradas', value: fmt(live.filter((r) => r.type === 'entrada').length) },
+        { label: 'Saídas', value: fmt(live.filter((r) => r.type === 'saida').length) },
+        { label: 'Produtos movimentados', value: fmt(tot.length) },
+        ...(anyCanceled ? [{ label: 'Cancelados', value: fmt(rows.length - live.length), tone: 'danger' }] : []),
+        ...(values && sumValue ? [{ label: 'Valor lançado', value: money(sumValue) }] : []),
+      ],
+      sections: [
+        {
+          title: 'Resumo por produto',
+          count: plural(tot.length, 'produto', 'produtos'),
+          html: tot.length ? `<div class="doc-narrow">${docTable([
+            { h: 'Produto' }, { h: 'Categoria', w: '16%' }, { h: 'Lanç.', w: '8%', num: 1 }, { h: 'Entradas', w: '15%', num: 1 }, { h: 'Saídas', w: '15%', num: 1 }, { h: 'Saldo do período', w: '17%', num: 1 },
+          ], `<tbody>${tot.map((t) => { const bal = Math.round((t.e - t.s) * 1000) / 1000; return `<tr>
+              <td><span class="p-name">${esc(t.name)}</span></td><td>${esc(t.category)}</td><td class="num">${t.n}</td>
+              <td class="num">${t.e ? `${fmt(t.e)} ${esc(t.unit)}` : '—'}</td><td class="num">${t.s ? `${fmt(t.s)} ${esc(t.unit)}` : '—'}</td>
+              <td class="num"><strong class="${bal < 0 ? 'c-saida' : ''}">${bal > 0 ? '+' : ''}${fmt(bal)} ${esc(t.unit)}</strong></td></tr>`; }).join('')}</tbody>`, { compact: true })}</div>`
+            : '<p class="doc-empty">Nenhum lançamento no período.</p>',
+        },
+        {
+          title: 'Lançamentos',
+          count: `${plural(rows.length, 'lançamento', 'lançamentos')}${rows.length >= 2000 ? ' (os 2000 mais recentes)' : ''}`,
+          html: rows.length ? docTable(cols, `<tbody>${rows.map((r) => `<tr class="${r.canceled ? 'cx' : ''}">
+              <td class="c">${fmtDate(r.date)}</td>
+              <td class="${r.type === 'entrada' ? 'c-entrada' : 'c-saida'}"><strong>${r.type === 'entrada' ? 'Entrada' : 'Saída'}</strong></td>
+              <td><span class="p-name">${esc(r.product_name)}</span>${r.notes ? `<span class="p-sub">${esc(r.notes)}</span>` : ''}</td>
+              <td class="num"><strong>${r.type === 'saida' ? '−' : '+'}${fmt(r.quantity)}</strong> ${esc(r.unit)}</td>
+              <td>${esc(r.counterpart || '—')}${r.field ? `<span class="p-sub">${esc(r.field)}</span>` : ''}</td>
+              <td>${esc(r.invoice || '—')}${r.lot ? `<span class="p-sub">Lote ${esc(r.lot)}</span>` : ''}</td>
+              ${values ? `<td class="num">${r.unit_price == null ? '—' : money(r.unit_price)}</td><td class="num">${r.unit_price == null ? '—' : money(Number(r.unit_price) * Number(r.quantity))}</td>` : ''}
               <td>${esc(r.user_name || '—')}</td>
-              <td>${r.canceled ? `<span class="rp-tag danger">Cancelada</span><div class="rp-sub">${esc(r.cancel_reason || '')}${r.canceled_by_name ? ` — ${esc(r.canceled_by_name)}` : ''}</div>` : 'Válida'}</td>
-            </tr>`).join('')}
-          </tbody></table>` : ''}
-        </section>`,
+              ${anyCanceled ? `<td>${r.canceled ? `${stTag('danger', 'Cancelado')}<span class="p-sub">${esc(r.cancel_reason || '')}</span>` : '<span class="p-sub">Válido</span>'}</td>` : ''}
+            </tr>`).join('')}</tbody>`) : '<p class="doc-empty">Nenhum lançamento encontrado.</p>',
+        },
+      ],
+      notes: anyCanceled ? 'Lançamentos cancelados aparecem riscados, com o motivo, e não entram nos totais.' : null,
     });
   }
 
@@ -1125,31 +1183,41 @@ async function renderReport(main, params) {
       api('/products?all=1').catch(() => []),
       can('usuarios.gerenciar') ? api('/users') : [],
     ]);
-    const groups = { alteracoes: 'Alterações (estoque e cadastros)', estoque: 'Estoque', produtos: 'Produtos', usuarios: 'Usuários e cargos', acessos: 'Acessos e senhas', ia: 'Uso da IA' };
-    const desc = [];
-    if (filters.get('action')) desc.push(groups[filters.get('action')] || filters.get('action'));
+    const groups = { alteracoes: 'Alterações de estoque e cadastros', estoque: 'Estoque', produtos: 'Produtos', usuarios: 'Usuários e cargos', acessos: 'Acessos e senhas', ia: 'Uso da IA' };
     const prod = products.find((p) => String(p.id) === filters.get('product_id'));
-    if (prod) desc.push(prod.name);
     const user = users.find((u) => String(u.id) === filters.get('user_id'));
-    if (user) desc.push(user.name);
-    if (filters.get('q')) desc.push(`busca "${filters.get('q')}"`);
-    if (filters.get('from') || filters.get('to')) desc.push(`de ${filters.get('from') ? fmtDate(filters.get('from')) : 'início'} a ${filters.get('to') ? fmtDate(filters.get('to')) : fmtDate(today())}`);
-    main.innerHTML = reportShell({
-      title: 'Rastreio de atividades',
-      meta: desc.length ? esc(desc.join(' · ')) : 'Todas as atividades',
+    const scope = [
+      filters.get('action') ? `Ações: <strong>${esc(groups[filters.get('action')] || filters.get('action'))}</strong>` : 'Todas as ações',
+      prod ? `Produto: <strong>${esc(prod.name)}</strong>` : '',
+      user ? `Pessoa: <strong>${esc(user.name)}</strong>` : '',
+      filters.get('q') ? `Busca: <strong>“${esc(filters.get('q'))}”</strong>` : '',
+    ].filter(Boolean).join(' · ');
+    main.innerHTML = docShell({
+      title: 'Relatório de Rastreio de Atividades',
+      code: docNumber('RAS'),
       wide: true,
+      meta: [['Período', describePeriod(filters)]],
+      scope,
       back: `#/admin?aba=atividades${filters.get('product_id') ? `&produto=${filters.get('product_id')}` : ''}`,
-      body: `
-        ${rpKpis([
-          { label: 'Registros', value: fmt(rows.length) },
-          { label: 'Pessoas', value: fmt(new Set(rows.map((r) => r.user_name).filter(Boolean)).size) },
-        ])}
-        ${rows.length >= 5000 ? '<p class="rp-note">Mostrando os 5000 registros mais recentes. Use um período menor para ver todos.</p>' : ''}
-        <section class="rp-section">
-          ${rows.length ? `<table class="rp-table stack"><thead><tr><th>Quando</th><th>Quem</th><th>Ação</th><th>Produto</th><th>Detalhes</th><th>Aparelho</th></tr></thead><tbody>
-            ${rows.map((r) => `<tr><td class="nowrap">${fmtDateTime(r.created_at)}</td><td><strong>${esc(r.user_name || '—')}</strong></td><td><span class="rp-tag act-${esc(r.action.split('.')[0])}">${esc(ACTIONS[r.action] || r.action)}</span></td><td>${esc(r.product_name || '—')}</td><td class="rp-details">${esc(r.details || '')}</td><td>${esc(r.device || '—')}</td></tr>`).join('')}
-          </tbody></table>` : '<p class="rp-note">Nenhuma atividade encontrada.</p>'}
-        </section>`,
+      summary: [
+        { label: 'Registros', value: fmt(rows.length) },
+        { label: 'Pessoas', value: fmt(new Set(rows.map((r) => r.user_name).filter(Boolean)).size) },
+        { label: 'Produtos envolvidos', value: fmt(new Set(rows.map((r) => r.product_id).filter(Boolean)).size) },
+      ],
+      sections: [{
+        title: 'Registro de atividades',
+        count: `${plural(rows.length, 'registro', 'registros')}${rows.length >= 5000 ? ' (os 5000 mais recentes)' : ''}`,
+        html: rows.length ? docTable([
+          { h: 'Data e hora', w: '11%', cls: 'c' }, { h: 'Responsável', w: '12%' }, { h: 'Ação', w: '15%' }, { h: 'Produto', w: '15%' }, { h: 'Detalhes' }, { h: 'Aparelho', w: '9%' },
+        ], `<tbody>${rows.map((r) => `<tr>
+            <td class="c">${fmtDateTime(r.created_at)}</td>
+            <td><span class="p-name">${esc(r.user_name || '—')}</span></td>
+            <td class="act-${esc(r.action.split('.')[0])}">${esc(ACTIONS[r.action] || r.action)}</td>
+            <td>${esc(r.product_name || '—')}</td>
+            <td class="det">${esc(r.details || '')}</td>
+            <td>${esc(r.device || '—')}</td></tr>`).join('')}</tbody>`) : '<p class="doc-empty">Nenhuma atividade encontrada.</p>',
+      }],
+      notes: 'Registros gerados automaticamente pelo sistema; não podem ser apagados nem editados.',
     });
   }
 

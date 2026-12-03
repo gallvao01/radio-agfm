@@ -38,6 +38,11 @@ app.get('/vendor/zxing.min.js', (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=604800');
   res.sendFile(require.resolve('@zxing/library/umd/index.min.js'));
 });
+// Fonte Inter servida pelo app: mesma tipografia em qualquer celular ou computador (e na impressão).
+app.get('/vendor/inter.woff2', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
+  res.sendFile(path.join(__dirname, '..', 'node_modules', '@fontsource-variable', 'inter', 'files', 'inter-latin-wght-normal.woff2'));
+});
 app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
 
 // ---------- utilidades ----------
@@ -509,7 +514,7 @@ app.post('/api/movements', wrap(async (req, res) => {
     throw err;
   }
   const info = [b.counterpart && `${type === 'entrada' ? 'origem' : 'destino'} ${optStr(b.counterpart, 150)}`,
-    type === 'saida' && b.field && `talhão ${optStr(b.field, 100)}`, b.invoice && `NF ${optStr(b.invoice, 80)}`, b.lot && `lote ${optStr(b.lot, 80)}`].filter(Boolean);
+    type === 'saida' && b.field && `talhão ${optStr(b.field, 100)}`, b.invoice && (/^n\.?\s*f\b/i.test(optStr(b.invoice, 80)) ? optStr(b.invoice, 80) : `NF ${optStr(b.invoice, 80)}`), b.lot && `lote ${optStr(b.lot, 80)}`].filter(Boolean);
   await audit(req, type === 'entrada' ? 'entrada.registrada' : 'saida.registrada',
     `#${result.id} ${fmtNum(round3(quantity))} ${result.product.unit} de ${result.product.name} em ${brDate(date)}${info.length ? ` (${info.join(', ')})` : ''}`, productId);
   res.status(201).json({ id: result.id });
