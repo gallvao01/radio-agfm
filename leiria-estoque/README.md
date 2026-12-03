@@ -78,6 +78,14 @@ Crie uma chave em [platform.claude.com](https://platform.claude.com) e coloque e
 - Data no futuro é recusada; "hoje" é sempre o dia no horário de Brasília, no celular e no servidor.
 - Nada é apagado: lançamentos errados são cancelados com motivo e ficam no histórico e no registro de atividades.
 
+### Rastreio de atividades (Admin)
+
+Em **Admin → Rastreio de atividades** fica o registro de quem fez cada alteração: entradas, saídas, cancelamentos (com motivo), cadastro e edição de produtos (cada campo com o valor antigo → novo), usuários, cargos e acessos. Mostra quando, quem, o produto e o aparelho (computador, Android ou iPhone).
+
+- Filtros por tipo de ação, produto, pessoa, período e busca livre (NF, lote, talhão…); exporta planilha.
+- No Estoque, o botão **Rastrear** de cada produto abre o histórico completo dele.
+- Os registros não podem ser apagados nem editados pelo app. Só vê quem tem a permissão "Ver registro de atividades".
+
 ### Código de barras e leitura da embalagem
 
 - **Escanear código de barras**: botão 📷 em *Estoque* (produto já cadastrado → abre a movimentação; código novo → abre o cadastro com o código preenchido), em *Movimentar* (seleciona o produto) e no campo "Código de barras" do cadastro. Usa a câmera traseira do celular. No Android/Chrome usa o leitor nativo; no iPhone e outros navegadores usa um leitor embutido (ZXing). Se a câmera não abrir, dá para digitar o código.

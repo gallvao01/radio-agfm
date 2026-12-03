@@ -366,3 +366,35 @@ test('consistência: estoque sempre bate com a soma e nunca fica negativo', asyn
     assert.equal(Math.round((p.entradas - p.saidas) * 1000) / 1000, p.stock);
   }
 });
+
+test('rastreio: quem alterou estoque e produtos', async () => {
+  const created = await call('a', 'POST', '/products', { name: 'Inseticida Rastreio', category: 'Defensivo', subtype: 'Inseticida', unit: 'L', manufacturer: 'Fab A' });
+  const id = created.data.id;
+  assert.equal((await call('a', 'PUT', `/products/${id}`, { name: 'Inseticida Rastreio', category: 'Defensivo', subtype: 'Acaricida', unit: 'L', manufacturer: 'Fab B', min_stock: '12,5' })).status, 200);
+  const mov = await call('a', 'POST', '/movements', { type: 'entrada', product_id: id, quantity: '40', date: '2026-02-01', invoice: 'NF-778', counterpart: 'Revenda Z' });
+  assert.equal((await call('a', 'POST', `/movements/${mov.data.id}/cancel`, { reason: 'lançado em duplicidade' })).status, 200);
+
+  const rows = (await call('a', 'GET', `/audit?product_id=${id}`)).data;
+  assert.deepEqual(rows.map((r) => r.action), ['movimentacao.cancelada', 'entrada.registrada', 'produto.editado', 'produto.criado']);
+  assert.ok(rows.every((r) => r.user_name && r.product_name === 'Inseticida Rastreio'));
+  const edit = rows.find((r) => r.action === 'produto.editado').details;
+  assert.match(edit, /tipo\/classe: "Inseticida" → "Acaricida"/);
+  assert.match(edit, /fabricante: "Fab A" → "Fab B"/);
+  assert.match(edit, /estoque mínimo: 0 → 12,5/);
+  assert.match(rows.find((r) => r.action === 'entrada.registrada').details, /NF NF-778/);
+  assert.match(rows[0].details, /Motivo: lançado em duplicidade/);
+
+  // grupos e busca
+  const estoque = (await call('a', 'GET', `/audit?action=estoque&product_id=${id}`)).data;
+  assert.deepEqual(estoque.map((r) => r.action), ['movimentacao.cancelada', 'entrada.registrada']);
+  assert.equal((await call('a', 'GET', '/audit?q=NF-778')).data.length, 1);
+  // planilha
+  const csv = await fetch(`${base}/audit.csv?product_id=${id}`, { headers: { Cookie: jar.a } });
+  assert.equal(csv.status, 200);
+  const text = await csv.text();
+  assert.match(text, /Inseticida Rastreio/);
+  assert.equal(text.trim().split('\r\n').length, 5);
+  // sem permissão de auditoria: bloqueado
+  assert.equal((await call('pedro', 'GET', '/audit')).status, 403);
+  assert.equal((await call('pedro', 'GET', '/audit.csv')).status, 403);
+});

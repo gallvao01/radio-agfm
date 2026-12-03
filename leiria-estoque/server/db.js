@@ -207,10 +207,14 @@ async function init() {
   await addColumn('products', `barcode ${driver.kind === 'mysql' ? 'VARCHAR(64)' : 'TEXT'}`);
   // Identificador do envio gerado no aparelho: evita lançamento em dobro quando a internet cai e a pessoa reenvia.
   await addColumn('movements', `client_ref ${driver.kind === 'mysql' ? 'VARCHAR(64)' : 'TEXT'}`);
+  // Rastreio: produto afetado e aparelho usado em cada atividade.
+  await addColumn('audit_log', `product_id ${driver.kind === 'mysql' ? 'INT' : 'INTEGER'}`);
+  await addColumn('audit_log', `device ${driver.kind === 'mysql' ? 'VARCHAR(40)' : 'TEXT'}`);
   for (const idx of [
     'CREATE INDEX idx_mov_product ON movements (product_id)',
     'CREATE INDEX idx_mov_date ON movements (date)',
     'CREATE INDEX idx_audit_date ON audit_log (created_at)',
+    'CREATE INDEX idx_audit_product ON audit_log (product_id)',
     'CREATE INDEX idx_products_barcode ON products (barcode)',
     'CREATE UNIQUE INDEX idx_mov_client_ref ON movements (user_id, client_ref)',
   ]) {

@@ -246,6 +246,15 @@ dialog.wide { width: min(760px, calc(100vw - 32px)); }
 .spacer { flex: 1; }
 .btn.danger-outline { color: var(--danger); border-color: var(--danger); background: transparent; }
 tr.is-alert td { background: var(--saida-soft); }
+.audit-head { align-items: flex-start; flex-wrap: wrap; }
+.audit-head > div { flex: 1 1 280px; }
+.audit-head .btn { white-space: nowrap; }
+#audit-summary { margin: 4px 0 8px; }
+.audit-details { min-width: 220px; max-width: 420px; color: var(--text); overflow-wrap: anywhere; }
+.tag.act-entrada { background: var(--entrada-soft); color: var(--entrada); }
+.tag.act-saida { background: var(--saida-soft); color: var(--saida); }
+.tag.act-movimentacao, .tag.act-login { background: var(--warn-soft); color: var(--warn); }
+.tag.act-produto { background: var(--primary-soft); color: var(--primary); }
 .row-actions { white-space: nowrap; }
 
 /* Assistente de IA */
@@ -373,6 +382,8 @@ body.ai-open .ai-fab { display: none; }
   table.stack td:not([data-label]) { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 8px; }
   table.stack td:not([data-label])::after { content: none; }
   table.stack td:empty { display: none; }
+  table.stack td.audit-details { text-align: left; max-width: none; min-width: 0; }
+  table.stack td.audit-details::before { float: none; display: block; line-height: 1.6; }
   table.stack td > div { text-align: right; }
   table.stack td:first-child > div { text-align: left; }
 }

@@ -20,7 +20,7 @@ const ACTIONS = {
   login: 'Entrou no sistema', 'login.falhou': 'Tentativa de login falhou', 'senha.trocada': 'Trocou a senha',
   'produto.criado': 'Cadastrou produto', 'produto.editado': 'Editou produto',
   'entrada.registrada': 'Registrou entrada', 'saida.registrada': 'Registrou saída', 'movimentacao.cancelada': 'Cancelou movimentação',
-  'historico.exportado': 'Exportou planilha', 'backup.baixado': 'Baixou backup', 'ia.pergunta': 'Perguntou à IA', 'ia.embalagem': 'Leu embalagem com IA',
+  'historico.exportado': 'Exportou histórico', 'atividades.exportadas': 'Exportou atividades', 'backup.baixado': 'Baixou backup', 'ia.pergunta': 'Perguntou à IA', 'ia.embalagem': 'Leu embalagem com IA',
   'usuario.criado': 'Criou usuário', 'usuario.editado': 'Editou usuário',
   'cargo.criado': 'Criou cargo', 'cargo.editado': 'Editou cargo', 'cargo.excluido': 'Excluiu cargo',
 };
@@ -552,6 +552,7 @@ async function renderStock(main, params) {
           ${p.active && canMove ? `<a class="btn small" href="#/movimentar?produto=${p.id}">Movimentar</a>` : ''}
           ${can('historico.ver') ? `<a class="btn small" href="#/historico?produto=${p.id}">Histórico</a>` : ''}
           ${can('produtos.gerenciar') ? `<button class="btn small" data-edit="${p.id}">Editar</button>` : ''}
+          ${can('auditoria.ver') ? `<a class="btn small" href="#/admin?aba=atividades&produto=${p.id}">Rastrear</a>` : ''}
         </td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nenhum produto encontrado.</p>';
   };
   ['#f-search', '#f-cat', '#f-low', '#f-inactive'].forEach((s) => $(s).addEventListener('input', draw));
@@ -985,7 +986,7 @@ async function renderAdmin(main, params) {
   const tabs = [
     can('usuarios.gerenciar') && ['usuarios', 'Usuários'],
     can('usuarios.gerenciar') && ['cargos', 'Cargos'],
-    can('auditoria.ver') && ['atividades', 'Atividades'],
+    can('auditoria.ver') && ['atividades', 'Rastreio de atividades'],
   ].filter(Boolean);
   const tab = tabs.find((t) => t[0] === params.get('aba'))?.[0] || tabs[0]?.[0];
   main.innerHTML = `
@@ -1006,7 +1007,7 @@ async function renderAdmin(main, params) {
   }
   if (tab === 'usuarios') await renderUsers(body);
   if (tab === 'cargos') renderRoles(body);
-  if (tab === 'atividades') await renderAudit(body);
+  if (tab === 'atividades') await renderAudit(body, params);
 }
 
 async function renderUsers(body) {
@@ -1138,38 +1139,71 @@ $('#role-form').addEventListener('submit', (e) => {
   });
 });
 
-async function renderAudit(body) {
-  const users = can('usuarios.gerenciar') ? await api('/users') : [];
+async function renderAudit(body, params) {
+  const [users, products] = await Promise.all([
+    can('usuarios.gerenciar') ? api('/users') : [],
+    api('/products?all=1').catch(() => []),
+  ]);
+  const presetProduct = params.get('produto') || '';
   body.innerHTML = `
     <div class="card">
+      <div class="card-head audit-head">
+        <div><h2>Rastreio de atividades</h2><p class="small muted">Quem fez cada alteração no estoque, nos produtos e nos acessos, quando e de qual aparelho. Os registros não podem ser apagados nem editados.</p></div>
+        <a class="btn" id="audit-csv" href="#">Exportar planilha</a>
+      </div>
       <details class="filter-box"${isPhone() ? '' : ' open'}><summary>Filtros</summary>
       <form class="filters" id="audit-filters">
-        ${users.length ? `<label>Usuário<select name="user_id"><option value="">Todos</option>${users.map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></label>` : ''}
-        <label>Ação<select name="action"><option value="">Todas</option>
-          <option value="login">Logins</option><option value="entrada">Entradas</option><option value="saida">Saídas</option>
-          <option value="movimentacao.cancelada">Cancelamentos</option><option value="produto">Produtos</option>
-          <option value="usuario">Usuários</option><option value="cargo">Cargos</option><option value="ia">Perguntas à IA</option>
+        <label>O quê<select name="action">
+          <option value="alteracoes">Alterações (estoque e cadastros)</option>
+          <option value="estoque">Estoque: entradas, saídas e cancelamentos</option>
+          <option value="produtos">Produtos: cadastros e edições</option>
+          <option value="usuarios">Usuários e cargos</option>
+          <option value="acessos">Acessos e senhas</option>
+          <option value="ia">Uso da IA</option>
+          <option value="">Tudo</option>
         </select></label>
+        <label>Produto<select name="product_id"><option value="">Todos</option>${products.map((p) => `<option value="${p.id}">${esc(p.name)}${p.active ? '' : ' (inativo)'}</option>`).join('')}</select></label>
+        ${users.length ? `<label>Pessoa<select name="user_id"><option value="">Todas</option>${users.map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></label>` : ''}
+        <label>Buscar<input type="search" name="q" placeholder="NF, lote, talhão, nome…" maxlength="80"></label>
         <label>De<input type="date" name="from"></label>
         <label>Até<input type="date" name="to"></label>
       </form></details>
+      <div id="audit-summary" class="small muted"></div>
       <div id="audit-list"></div>
     </div>`;
   const form = $('#audit-filters');
-  const draw = async () => {
+  if (presetProduct) { form.product_id.value = presetProduct; form.action.value = ''; }
+  const qs = () => {
     const p = new URLSearchParams();
     for (const [k, v] of new FormData(form)) if (v) p.set(k, v);
-    const rows = await api(`/audit?${p}`);
-    $('#audit-list').innerHTML = rows.length ? `<div class="table-wrap"><table class="stack">
-      <thead><tr><th>Quando</th><th>Quem</th><th>O quê</th><th>Detalhes</th></tr></thead>
-      <tbody>${rows.map((r) => `<tr class="${r.action === 'login.falhou' ? 'is-alert' : ''}">
-        <td class="small nowrap">${fmtDateTime(r.created_at)}</td>
-        <td>${esc(r.user_name || '—')}</td>
-        <td>${esc(ACTIONS[r.action] || r.action)}</td>
-        <td class="small muted">${esc(r.details || '')}</td>
-      </tr>`).join('')}</tbody></table></div><p class="small muted">Mostrando até 500 registros mais recentes.</p>` : '<p class="empty">Nenhuma atividade encontrada.</p>';
+    return p.toString();
   };
+  let seq = 0;
+  const draw = async () => {
+    const mine = ++seq;
+    const rows = await api(`/audit?${qs()}`);
+    if (mine !== seq) return;
+    $('#audit-csv').href = `/api/audit.csv?${qs()}`;
+    const who = new Set(rows.map((r) => r.user_name).filter(Boolean));
+    const prod = products.find((x) => String(x.id) === form.product_id.value);
+    $('#audit-summary').textContent = rows.length
+      ? `${prod ? `${prod.name}: ` : ''}${plural(rows.length, 'registro', 'registros')}${rows.length >= 500 ? ' (os 500 mais recentes — exporte a planilha para ver tudo)' : ''} · ${plural(who.size, 'pessoa', 'pessoas')}`
+      : '';
+    $('#audit-list').innerHTML = rows.length ? `<div class="table-wrap"><table class="stack audit-table">
+      <thead><tr><th>O quê</th><th>Quando</th><th>Quem</th><th>Produto</th><th>Detalhes</th><th>Aparelho</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr class="${r.action === 'login.falhou' ? 'is-alert' : ''}">
+        <td><span class="tag act-${esc(r.action.split('.')[0])}">${esc(ACTIONS[r.action] || r.action)}</span></td>
+        <td class="small nowrap">${fmtDateTime(r.created_at)}</td>
+        <td><strong>${esc(r.user_name || '—')}</strong></td>
+        <td>${r.product_id ? `<a href="#/admin?aba=atividades&produto=${r.product_id}">${esc(r.product_name || `#${r.product_id}`)}</a>` : '—'}</td>
+        <td class="small audit-details">${esc(r.details || '')}</td>
+        <td class="small muted" title="${esc(r.ip || '')}">${esc(r.device || '—')}</td>
+      </tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nenhuma atividade encontrada com esses filtros.</p>';
+  };
+  let timer;
   form.addEventListener('change', () => draw().catch((e) => toast(e.message, true)));
+  form.q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => draw().catch((e) => toast(e.message, true)), 350); });
+  form.addEventListener('submit', (e) => e.preventDefault());
   await draw();
 }
 

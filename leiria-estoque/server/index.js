@@ -43,6 +43,12 @@ app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.htm
 // ---------- utilidades ----------
 const nowIso = () => new Date().toISOString();
 const sha = (t) => crypto.createHash('sha256').update(t).digest('hex');
+const fmtNum = (n) => Number(n || 0).toLocaleString('pt-BR', { maximumFractionDigits: 3 });
+const PRODUCT_FIELDS = [
+  ['name', 'nome'], ['category', 'categoria'], ['subtype', 'tipo/classe'], ['unit', 'unidade'],
+  ['active_ingredient', 'princípio ativo'], ['manufacturer', 'fabricante'], ['barcode', 'código de barras'],
+  ['min_stock', 'estoque mínimo'], ['notes', 'observações'],
+];
 const round3 = (n) => Math.round(Number(n || 0) * 1000) / 1000;
 const str = (v, max = 200) => (v == null ? '' : String(v).trim().slice(0, max));
 const optStr = (v, max) => { const s = str(v, max); return s || null; };
@@ -86,10 +92,20 @@ function setSessionCookie(req, res, token, maxAgeSec) {
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-async function audit(req, action, details) {
+// Aparelho de onde veio a ação, para o rastreio (sem guardar o texto completo do navegador).
+function deviceOf(req) {
+  const ua = String(req.get('user-agent') || '');
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'iPhone/iPad';
+  if (/Android/i.test(ua)) return 'Celular Android';
+  if (/Windows|Macintosh|Linux|CrOS/i.test(ua)) return 'Computador';
+  return ua ? 'Outro' : null;
+}
+
+async function audit(req, action, details, productId = null) {
   try {
-    await db.run('INSERT INTO audit_log (user_id, user_name, action, details, ip, created_at) VALUES (?, ?, ?, ?, ?, ?)', [
-      req.user?.id ?? null, req.user?.name ?? null, action, details ? str(details, 1000) : null, str(req.ip, 60), nowIso(),
+    await db.run('INSERT INTO audit_log (user_id, user_name, action, details, ip, created_at, product_id, device) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [
+      req.user?.id ?? null, req.user?.name ?? null, action, details ? str(details, 2000) : null, str(req.ip, 60), nowIso(),
+      productId ? Number(productId) : null, deviceOf(req),
     ]);
   } catch (e) {
     console.error('Falha ao registrar atividade:', e.message);
@@ -321,7 +337,8 @@ app.post('/api/products', require_('produtos.gerenciar'), wrap(async (req, res) 
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
     [p.name, p.category, p.subtype, p.unit, p.active_ingredient, p.manufacturer, p.barcode, p.min_stock, p.notes, nowIso()]
   );
-  await audit(req, 'produto.criado', `${p.name} (${p.category}, ${p.unit})${p.barcode ? ` código ${p.barcode}` : ''}${req.body.from_ai ? ' — dados lidos da embalagem pela IA' : ''}`);
+  const extras = [p.subtype, p.active_ingredient, p.manufacturer, p.barcode && `código ${p.barcode}`, p.min_stock && `mínimo ${fmtNum(p.min_stock)}`].filter(Boolean);
+  await audit(req, 'produto.criado', `${p.name} (${p.category}, ${p.unit})${extras.length ? ` — ${extras.join(' · ')}` : ''}${req.body.from_ai ? ' — dados lidos da embalagem pela IA' : ''}`, r.lastInsertRowid);
   res.status(201).json({ id: r.lastInsertRowid });
 }));
 
@@ -345,12 +362,20 @@ app.put('/api/products/:id', require_('produtos.gerenciar'), wrap(async (req, re
             barcode = ?, min_stock = ?, notes = ?, active = ? WHERE id = ?`,
     [p.name, p.category, p.subtype, p.unit, p.active_ingredient, p.manufacturer, p.barcode, p.min_stock, p.notes, active, id]
   );
+  // Registra cada campo alterado com o valor antigo e o novo.
   const changes = [];
-  if (existing.name !== p.name) changes.push(`nome "${existing.name}" → "${p.name}"`);
-  if ((existing.barcode || null) !== p.barcode) changes.push(`código ${existing.barcode || '—'} → ${p.barcode || '—'}`);
-  if (Number(existing.min_stock) !== p.min_stock) changes.push(`mínimo ${Number(existing.min_stock)} → ${p.min_stock}`);
-  if (!!existing.active !== !!active) changes.push(active ? 'reativado' : 'desativado');
-  await audit(req, 'produto.editado', `${p.name}${changes.length ? `: ${changes.join(', ')}` : ''}`);
+  const show = (v) => (v == null || v === '' ? '(vazio)' : `"${v}"`);
+  for (const [field, label] of PRODUCT_FIELDS) {
+    const before = existing[field] == null || existing[field] === '' ? null : existing[field];
+    const after = p[field] == null || p[field] === '' ? null : p[field];
+    if (field === 'min_stock') {
+      if (Number(before || 0) !== Number(after || 0)) changes.push(`${label}: ${fmtNum(before || 0)} → ${fmtNum(after || 0)}`);
+    } else if (String(before ?? '') !== String(after ?? '')) {
+      changes.push(`${label}: ${show(before)} → ${show(after)}`);
+    }
+  }
+  if (!!existing.active !== !!active) changes.push(active ? 'produto reativado' : 'produto desativado');
+  await audit(req, 'produto.editado', `${p.name}: ${changes.length ? changes.join('; ') : 'salvo sem alterações'}`, id);
   res.json({ ok: true });
 }));
 
@@ -483,8 +508,10 @@ app.post('/api/movements', wrap(async (req, res) => {
     if (first) { res.json({ id: first.id, duplicate: true }); return; }
     throw err;
   }
+  const info = [b.counterpart && `${type === 'entrada' ? 'origem' : 'destino'} ${optStr(b.counterpart, 150)}`,
+    type === 'saida' && b.field && `talhão ${optStr(b.field, 100)}`, b.invoice && `NF ${optStr(b.invoice, 80)}`, b.lot && `lote ${optStr(b.lot, 80)}`].filter(Boolean);
   await audit(req, type === 'entrada' ? 'entrada.registrada' : 'saida.registrada',
-    `#${result.id} ${round3(quantity).toLocaleString('pt-BR')} ${result.product.unit} de ${result.product.name} em ${brDate(date)}`);
+    `#${result.id} ${fmtNum(round3(quantity))} ${result.product.unit} de ${result.product.name} em ${brDate(date)}${info.length ? ` (${info.join(', ')})` : ''}`, productId);
   res.status(201).json({ id: result.id });
 }));
 
@@ -514,7 +541,7 @@ app.post('/api/movements/:id/cancel', require_('mov.cancelar'), wrap(async (req,
     return mov;
   });
   await audit(req, 'movimentacao.cancelada',
-    `#${id} ${m.type === 'entrada' ? 'entrada' : 'saída'} de ${Number(m.quantity).toLocaleString('pt-BR')} ${m.unit} de ${m.product_name} (${brDate(m.date)}). Motivo: ${reason}`);
+    `#${id} ${m.type === 'entrada' ? 'entrada' : 'saída'} de ${fmtNum(m.quantity)} ${m.unit} de ${m.product_name} (${brDate(m.date)}). Motivo: ${reason}`, m.product_id);
   res.json({ ok: true });
 }));
 
@@ -864,16 +891,63 @@ app.put('/api/users/:id', require_('usuarios.gerenciar'), wrap(async (req, res) 
 
 // ---------- administração: atividades e backup ----------
 app.get('/api/audit', require_('auditoria.ver'), wrap(async (req, res) => {
+  res.json(await auditRows(req.query, 500));
+}));
+
+// Planilha do registro de atividades (até 20 mil linhas, com os mesmos filtros da tela).
+app.get('/api/audit.csv', require_('auditoria.ver'), wrap(async (req, res) => {
+  const rows = await auditRows(req.query, 20000);
+  const cell = (v) => {
+    let t = v == null ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(t)) t = `'${t}`; // evita fórmulas ao abrir no Excel
+    return `"${t.replace(/"/g, '""')}"`;
+  };
+  const when = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+  const lines = [['Quando', 'Quem', 'Ação', 'Produto', 'Detalhes', 'Aparelho', 'IP'].map(cell).join(';')];
+  for (const r of rows) lines.push([when(r.created_at), r.user_name, AUDIT_LABELS[r.action] || r.action, r.product_name, r.details, r.device, r.ip].map(cell).join(';'));
+  await audit(req, 'atividades.exportadas', `${rows.length} linhas`);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="atividades-leiria-${localDate()}.csv"`);
+  res.send(`\ufeff${lines.join('\r\n')}`);
+}));
+
+// Grupos de ações para o filtro do rastreio.
+const AUDIT_GROUPS = {
+  alteracoes: ['entrada.registrada', 'saida.registrada', 'movimentacao.cancelada', 'produto.criado', 'produto.editado',
+    'usuario.criado', 'usuario.editado', 'cargo.criado', 'cargo.editado', 'cargo.excluido'],
+  estoque: ['entrada.registrada', 'saida.registrada', 'movimentacao.cancelada'],
+  produtos: ['produto.criado', 'produto.editado', 'ia.embalagem'],
+  acessos: ['login', 'login.falhou', 'senha.trocada'],
+  usuarios: ['usuario.criado', 'usuario.editado', 'cargo.criado', 'cargo.editado', 'cargo.excluido'],
+};
+const AUDIT_LABELS = {
+  login: 'Entrou no sistema', 'login.falhou': 'Tentativa de login falhou', 'senha.trocada': 'Trocou a senha',
+  'produto.criado': 'Cadastrou produto', 'produto.editado': 'Editou produto',
+  'entrada.registrada': 'Registrou entrada', 'saida.registrada': 'Registrou saída', 'movimentacao.cancelada': 'Cancelou movimentação',
+  'usuario.criado': 'Criou usuário', 'usuario.editado': 'Editou usuário',
+  'cargo.criado': 'Criou cargo', 'cargo.editado': 'Editou cargo', 'cargo.excluido': 'Excluiu cargo',
+  'historico.exportado': 'Exportou histórico', 'atividades.exportadas': 'Exportou atividades', 'backup.baixado': 'Baixou backup',
+  'ia.pergunta': 'Perguntou à IA', 'ia.embalagem': 'Leu embalagem com IA',
+};
+
+async function auditRows(q, limit) {
   const where = [];
   const params = [];
-  if (req.query.user_id) { where.push('user_id = ?'); params.push(Number(req.query.user_id)); }
-  if (req.query.action) { where.push('action LIKE ?'); params.push(`${str(req.query.action, 40)}%`); }
+  if (q.user_id) { where.push('a.user_id = ?'); params.push(Number(q.user_id)); }
+  if (q.product_id) { where.push('a.product_id = ?'); params.push(Number(q.product_id)); }
+  const group = AUDIT_GROUPS[q.action];
+  if (group) { where.push(`a.action IN (${group.map(() => '?').join(', ')})`); params.push(...group); }
+  else if (q.action) { where.push('a.action LIKE ?'); params.push(`${str(q.action, 40)}%`); }
+  if (q.q) { where.push('(a.details LIKE ? OR a.user_name LIKE ?)'); const t = `%${str(q.q, 80)}%`; params.push(t, t); }
   // Datas do filtro são do horário de Brasília (UTC-3); o registro guarda UTC.
-  if (isDate(req.query.from)) { where.push('created_at >= ?'); params.push(new Date(`${req.query.from}T00:00:00-03:00`).toISOString()); }
-  if (isDate(req.query.to)) { where.push('created_at <= ?'); params.push(new Date(`${req.query.to}T23:59:59.999-03:00`).toISOString()); }
-  const rows = await db.all(`SELECT * FROM audit_log ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT 500`, params);
-  res.json(rows);
-}));
+  if (isDate(q.from)) { where.push('a.created_at >= ?'); params.push(new Date(`${q.from}T00:00:00-03:00`).toISOString()); }
+  if (isDate(q.to)) { where.push('a.created_at <= ?'); params.push(new Date(`${q.to}T23:59:59.999-03:00`).toISOString()); }
+  return db.all(
+    `SELECT a.*, p.name AS product_name FROM audit_log a LEFT JOIN products p ON p.id = a.product_id
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY a.id DESC LIMIT ${Number(limit)}`,
+    params,
+  );
+}
 
 app.get('/api/backup', require_('backup.baixar'), wrap(async (req, res) => {
   const data = {
