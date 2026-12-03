@@ -25,6 +25,7 @@ const ACTIONS = {
   'cargo.criado': 'Criou cargo', 'cargo.editado': 'Editou cargo', 'cargo.excluido': 'Excluiu cargo',
 };
 
+let wedgeHandler = null; // quem recebe a leitura do leitor USB na tela atual
 const state = { me: null, products: [] };
 const can = (perm) => !!state.me && state.me.permissions.includes(perm);
 
@@ -216,6 +217,7 @@ const routes = {
 const routeAllowed = (name) => routes[name] && routes[name].perms.some(can);
 
 function route() {
+  wedgeHandler = null;
   if (!state.me) return;
   const [name, query] = (location.hash.replace(/^#\/?/, '') || '').split('?');
   const first = Object.keys(routes).find(routeAllowed);
@@ -430,9 +432,7 @@ async function renderMovement(main, params) {
   };
   form.querySelectorAll('.type-switch button').forEach((b) => b.addEventListener('click', () => setType(b.dataset.type)));
   form.product_id.addEventListener('change', updateHint);
-  $('#mov-scan').addEventListener('click', async () => {
-    const code = await openScanner();
-    if (!code) return;
+  const useCode = async (code) => {
     formError(form, '');
     try {
       const p = await api(`/products/by-barcode/${encodeURIComponent(code)}`);
@@ -448,7 +448,12 @@ async function renderMovement(main, params) {
       formError(form, notFound ? `Código ${code} não está cadastrado.${can('produtos.gerenciar') ? ' Use "Cadastrar novo produto".' : ''}` : e.message);
       if (notFound && can('produtos.gerenciar')) form.querySelector('.actions a').href = `#/estoque?novo=1&codigo=${encodeURIComponent(code)}`;
     }
+  };
+  $('#mov-scan').addEventListener('click', async () => {
+    const code = await openScanner();
+    if (code) useCode(code);
   });
+  wedgeHandler = useCode;
   if (preselect) form.product_id.value = preselect;
   setType(type);
 
@@ -568,6 +573,7 @@ async function renderStock(main, params) {
     const code = await openScanner();
     if (code) handleScannedCode(code);
   });
+  wedgeHandler = handleScannedCode;
   if (params.get('novo') && can('produtos.gerenciar')) openProduct(null, { barcode: params.get('codigo') || '' });
 }
 
@@ -624,7 +630,8 @@ function openProduct(p, preset = {}) {
   };
   toggle();
   d.showModal();
-  f.name.focus();
+  // No celular, não abre o teclado sozinho (atrapalha ver o formulário e o botão da IA).
+  if (!isPhone()) f.name.focus(); else d.scrollTop = 0;
 }
 $('#product-form').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -643,8 +650,36 @@ $('#product-form').addEventListener('submit', (e) => {
 
 // ---------- câmera: código de barras ----------
 // Usa o leitor nativo do navegador (Chrome/Android) quando existe; senão, a biblioteca ZXing.
-const scanner = { stream: null, timer: null, resolve: null, active: false };
+// Para não aceitar leitura errada, o código só vale quando aparece igual em duas leituras
+// seguidas e, se for EAN/UPC (o padrão das embalagens), com o dígito verificador correto.
+const scanner = { stream: null, timer: null, resolve: null, active: false, starting: false, torch: false, last: null, hits: 0, frame: 0 };
 const SCAN_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf', 'qr_code', 'data_matrix'];
+
+// Dígito verificador GTIN (EAN-8, UPC-A, EAN-13, GTIN-14).
+function gtinOk(code) {
+  if (!/^\d+$/.test(code) || ![8, 12, 13, 14].includes(code.length)) return true; // não é GTIN: nada a conferir
+  const d = code.split('').map(Number);
+  const check = d.pop();
+  const sum = d.reverse().reduce((acc, n, i) => acc + n * (i % 2 === 0 ? 3 : 1), 0);
+  return (10 - (sum % 10)) % 10 === check;
+}
+function looksGtin(code) { return /^\d+$/.test(code) && [8, 12, 13, 14].includes(code.length); }
+
+let audioCtx = null;
+function beep() {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.frequency.value = 1850;
+    g.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.25, audioCtx.currentTime + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.12);
+    o.connect(g).connect(audioCtx.destination);
+    o.start();
+    o.stop(audioCtx.currentTime + 0.13);
+  } catch { /* sem som */ }
+}
 
 function loadZxing() {
   if (window.ZXing) return Promise.resolve();
@@ -652,22 +687,28 @@ function loadZxing() {
     const el = document.createElement('script');
     el.src = '/vendor/zxing.min.js';
     el.onload = resolve;
-    el.onerror = () => reject(new Error('Não foi possível carregar o leitor de código de barras.'));
+    el.onerror = () => { el.remove(); reject(new Error('Não foi possível carregar o leitor de código de barras. Verifique a internet.')); };
     document.head.appendChild(el);
   });
 }
 
-async function makeDecoder() {
+let nativeDetector;
+async function getNativeDetector() {
+  if (nativeDetector !== undefined) return nativeDetector;
+  nativeDetector = null;
   if ('BarcodeDetector' in window) {
     try {
       const supported = await window.BarcodeDetector.getSupportedFormats();
       const formats = SCAN_FORMATS.filter((f) => supported.includes(f));
-      if (formats.length) {
-        const detector = new window.BarcodeDetector({ formats });
-        return async (video) => (await detector.detect(video))[0]?.rawValue || null;
-      }
+      if (formats.includes('ean_13')) nativeDetector = new window.BarcodeDetector({ formats });
     } catch { /* usa o ZXing */ }
   }
+  return nativeDetector;
+}
+
+let zx = null;
+async function getZxing() {
+  if (zx) return zx;
   await loadZxing();
   const Z = window.ZXing;
   const F = Z.BarcodeFormat;
@@ -678,35 +719,62 @@ async function makeDecoder() {
   reader.setHints(hints);
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  return async (video) => {
-    const vw = video.videoWidth;
-    const vh = video.videoHeight;
-    if (!vw || !vh) return null;
-    // Lê só a faixa central (onde fica a moldura), reduzida: mais rápido no celular.
-    const cw = Math.round(vw * 0.85);
-    const ch = Math.round(vh * 0.5);
-    const scale = Math.min(1, 1000 / cw);
-    canvas.width = Math.round(cw * scale);
-    canvas.height = Math.round(ch * scale);
-    ctx.drawImage(video, (vw - cw) / 2, (vh - ch) / 2, cw, ch, 0, 0, canvas.width, canvas.height);
-    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const lum = new Uint8ClampedArray(canvas.width * canvas.height);
-    for (let i = 0, j = 0; i < data.length; i += 4, j++) lum[j] = (data[i] * 299 + data[i + 1] * 587 + data[i + 2] * 114) / 1000;
+  zx = { Z, reader, canvas, ctx };
+  return zx;
+}
+
+// Lê um quadro com o ZXing. Alterna entre: faixa central deitada (o normal), quadro inteiro
+// e quadro girado 90° (código de pé, comum em galões e frascos).
+function zxingDecode(video, mode) {
+  const { Z, reader, canvas, ctx } = zx;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) return null;
+  let sx = 0; let sy = 0; let sw = vw; let sh = vh;
+  if (mode === 0) { sw = Math.round(vw * 0.9); sh = Math.round(vh * 0.55); sx = (vw - sw) / 2; sy = (vh - sh) / 2; }
+  const scale = Math.min(1, 1100 / Math.max(sw, sh));
+  const w = Math.round(sw * scale);
+  const h = Math.round(sh * scale);
+  const rotate = mode === 2;
+  canvas.width = rotate ? h : w;
+  canvas.height = rotate ? w : h;
+  ctx.save();
+  if (rotate) { ctx.translate(h, 0); ctx.rotate(Math.PI / 2); }
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
+  ctx.restore();
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const lum = new Uint8ClampedArray(canvas.width * canvas.height);
+  for (let i = 0, j = 0; i < data.length; i += 4, j++) lum[j] = (data[i] * 299 + data[i + 1] * 587 + data[i + 2] * 114) / 1000;
+  try {
+    const bitmap = new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.RGBLuminanceSource(lum, canvas.width, canvas.height)));
+    return reader.decode(bitmap).getText();
+  } catch {
+    return null;
+  } finally {
+    reader.reset();
+  }
+}
+
+async function decodeFrame(video) {
+  const native = await getNativeDetector();
+  if (native) {
     try {
-      const bitmap = new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.RGBLuminanceSource(lum, canvas.width, canvas.height)));
-      return reader.decode(bitmap).getText();
-    } catch {
-      return null;
-    } finally {
-      reader.reset();
-    }
-  };
+      const found = await native.detect(video);
+      const best = found.find((b) => /^(ean|upc)/.test(b.format)) || found[0];
+      if (best?.rawValue) return best.rawValue;
+    } catch { /* tenta o ZXing neste quadro */ }
+    // O leitor nativo às vezes falha com código pequeno; a cada 4 quadros tenta o ZXing também.
+    if (scanner.frame % 4 !== 3) return null;
+    try { await getZxing(); } catch { return null; }
+  }
+  return zxingDecode(video, [0, 1, 0, 2][scanner.frame % 4]);
 }
 
 function scanStatus(msg, isError = false) {
   const el = $('#scan-status');
   el.textContent = msg;
   el.classList.toggle('error', isError);
+  $('#scan-retry').hidden = !isError || !scanner.resolve || !window.isSecureContext;
 }
 
 function stopScanner() {
@@ -714,6 +782,9 @@ function stopScanner() {
   clearTimeout(scanner.timer);
   scanner.stream?.getTracks().forEach((t) => t.stop());
   scanner.stream = null;
+  scanner.torch = false;
+  $('#scan-torch').hidden = true;
+  $('#scan-torch').classList.remove('on');
   $('#scan-video').srcObject = null;
 }
 
@@ -727,14 +798,27 @@ function finishScan(code) {
 }
 
 function openScanner() {
+  if (scanner.resolve) finishScan(null);
   const d = $('#dlg-scan');
   d.classList.remove('ok');
   $('#scan-manual').reset();
+  delete $('#scan-manual').dataset.confirm;
   scanStatus('Abrindo a câmera…');
   d.showModal();
+  // Desbloqueia o som (iPhone só permite depois de um toque).
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch { /* sem som */ }
   const result = new Promise((resolve) => { scanner.resolve = resolve; });
   startCamera();
   return result;
+}
+
+function accept(code) {
+  scanner.active = false;
+  $('#dlg-scan').classList.add('ok');
+  navigator.vibrate?.(80);
+  beep();
+  scanStatus(`Código lido: ${code}`);
+  setTimeout(() => finishScan(code), 350);
 }
 
 async function startCamera() {
@@ -743,60 +827,142 @@ async function startCamera() {
     scanStatus('A câmera só funciona com o site aberto em HTTPS. Digite o número do código abaixo.', true);
     return;
   }
+  if (scanner.starting) return;
+  scanner.starting = true;
+  stopScanner();
   try {
-    scanner.stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: false,
-    });
+    try {
+      scanner.stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: false,
+      });
+    } catch (e) {
+      if (e.name !== 'OverconstrainedError') throw e;
+      scanner.stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    }
     if (!scanner.resolve) { stopScanner(); return; } // fechou enquanto pedia permissão
+    const track = scanner.stream.getVideoTracks()[0];
+    const caps = track.getCapabilities?.() || {};
+    if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+    $('#scan-torch').hidden = !caps.torch;
+    track.addEventListener('ended', () => {
+      if (scanner.resolve && scanner.active) { scanner.active = false; scanStatus('A câmera foi interrompida.', true); }
+    });
     video.srcObject = scanner.stream;
     await video.play();
-    scanStatus('Aponte para o código de barras da embalagem.');
-    const decode = await makeDecoder();
+    if (!(await getNativeDetector()) && !zx) {
+      scanStatus('Preparando o leitor…');
+      await getZxing();
+    }
+    if (!scanner.resolve) { stopScanner(); return; }
+    scanStatus('Aponte para o código de barras. Pode ser deitado ou em pé.');
     scanner.active = true;
+    scanner.last = null;
+    scanner.hits = 0;
     const tick = async () => {
       if (!scanner.active) return;
+      scanner.frame++;
       let code = null;
-      try { code = await decode(video); } catch { /* quadro ruim; tenta o próximo */ }
+      try { code = await decodeFrame(video); } catch { /* quadro ruim; tenta o próximo */ }
       if (!scanner.active) return;
+      code = code?.trim().replace(/\s/g, '') || null;
+      if (code && looksGtin(code) && !gtinOk(code)) code = null; // leitura falha: descarta
       if (code) {
-        $('#dlg-scan').classList.add('ok');
-        navigator.vibrate?.(80);
-        scanStatus(`Código lido: ${code}`);
-        setTimeout(() => finishScan(code.trim()), 250);
-        scanner.active = false;
-        return;
+        if (code === scanner.last) scanner.hits++; else { scanner.last = code; scanner.hits = 1; }
+        // Confirma com uma segunda leitura igual (evita trocar um número).
+        if (scanner.hits >= 2) { accept(code); return; }
+        scanStatus('Lendo… segure firme.');
       }
-      scanner.timer = setTimeout(tick, 120);
+      scanner.timer = setTimeout(tick, code ? 40 : 90);
     };
     tick();
   } catch (e) {
+    stopScanner();
     const msg = e.name === 'NotAllowedError' ? 'Permissão da câmera negada. Libere a câmera para este site nas configurações do navegador, ou digite o código abaixo.'
       : e.name === 'NotFoundError' ? 'Nenhuma câmera encontrada. Digite o código abaixo.'
-        : `Não foi possível usar a câmera (${e.message}). Digite o código abaixo.`;
+        : e.name === 'NotReadableError' ? 'A câmera está sendo usada por outro aplicativo. Feche-o e toque em "Tentar de novo".'
+          : `Não foi possível usar a câmera (${e.message}). Digite o código abaixo.`;
     scanStatus(msg, true);
+  } finally {
+    scanner.starting = false;
   }
 }
 
 $('#scan-close').addEventListener('click', () => finishScan(null));
 $('#dlg-scan').addEventListener('close', () => finishScan(null));
+$('#scan-retry').addEventListener('click', () => { scanStatus('Abrindo a câmera…'); startCamera(); });
+$('#scan-torch').addEventListener('click', async () => {
+  const track = scanner.stream?.getVideoTracks()[0];
+  if (!track) return;
+  try {
+    await track.applyConstraints({ advanced: [{ torch: !scanner.torch }] });
+    scanner.torch = !scanner.torch;
+    $('#scan-torch').classList.toggle('on', scanner.torch);
+  } catch { $('#scan-torch').hidden = true; }
+});
+// Ao trocar de aplicativo, a câmera é desligada; ao voltar, liga de novo.
+document.addEventListener('visibilitychange', () => {
+  if (!scanner.resolve) return;
+  if (document.hidden) stopScanner();
+  else if ($('#dlg-scan').open) { scanStatus('Abrindo a câmera…'); startCamera(); }
+});
 $('#scan-manual').addEventListener('submit', (e) => {
   e.preventDefault();
-  const code = e.target.code.value.replace(/\s/g, '');
-  if (code) finishScan(code);
+  const f = e.target;
+  const code = f.code.value.replace(/\s/g, '');
+  if (!code) return;
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(code)) { scanStatus('Use só números e letras, sem símbolos.', true); return; }
+  if (looksGtin(code) && !gtinOk(code) && f.dataset.confirm !== code) {
+    f.dataset.confirm = code;
+    scanStatus('O último dígito não confere com os demais: confira o número na embalagem. Se estiver certo, toque em "Usar" de novo.', true);
+    return;
+  }
+  finishScan(code);
 });
 
+// Leitor de código de barras USB/Bluetooth no computador: ele "digita" o código rápido e
+// aperta Enter. Fora de campos de texto, isso é tratado como uma leitura (Estoque e Movimentar).
+const wedge = { buf: '', last: 0 };
+document.addEventListener('keydown', (e) => {
+  if (!wedgeHandler || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target;
+  if (t.closest?.('input, textarea, [contenteditable], dialog')) return;
+  const now = performance.now();
+  if (now - wedge.last > 60) wedge.buf = '';
+  wedge.last = now;
+  if (e.key === 'Enter') {
+    const code = wedge.buf;
+    wedge.buf = '';
+    if (code.length >= 6) { e.preventDefault(); beep(); wedgeHandler(code); }
+    return;
+  }
+  if (e.key.length === 1 && /[A-Za-z0-9-]/.test(e.key)) wedge.buf += e.key;
+});
+
+// No campo de código do cadastro, o Enter do leitor USB não deve salvar o formulário.
+async function checkBarcodeField() {
+  const f = $('#product-form');
+  const code = f.barcode.value.replace(/\s/g, '');
+  f.barcode.value = code;
+  formError(f, '');
+  if (!code) return;
+  if (looksGtin(code) && !gtinOk(code)) { formError(f, `Confira o código ${code}: o último dígito não confere com os demais.`); return; }
+  try {
+    const other = await api(`/products/by-barcode/${encodeURIComponent(code)}`);
+    if (String(other.id) !== f.dataset.id && other.active) formError(f, `Atenção: esse código já está no produto "${other.name}".`);
+  } catch { /* código livre */ }
+}
+$('#product-form').barcode.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); checkBarcodeField(); }
+});
+$('#product-form').barcode.addEventListener('change', checkBarcodeField);
 // Escanear dentro do cadastro de produto.
 $('#btn-scan-barcode').addEventListener('click', async () => {
   const f = $('#product-form');
   const code = await openScanner();
   if (!code) return;
   f.barcode.value = code;
-  formError(f, '');
-  try {
-    const other = await api(`/products/by-barcode/${encodeURIComponent(code)}`);
-    if (String(other.id) !== f.dataset.id && other.active) formError(f, `Atenção: esse código já está no produto "${other.name}".`);
-  } catch { /* código livre */ }
+  checkBarcodeField();
 });
 
 // ---------- IA: ler a embalagem por foto ----------

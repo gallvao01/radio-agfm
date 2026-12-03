@@ -285,15 +285,30 @@ async function productsWithStock(user, { includeInactive = false } = {}) {
 }
 
 // Código de barras: só letras, números e hífen. Retorna null se vazio e false se inválido.
+// UPC-A (12 dígitos, produtos importados) é gravado como o EAN-13 equivalente (0 na frente):
+// assim o mesmo produto é achado qualquer que seja o leitor (alguns devolvem 12, outros 13 dígitos).
+function gtinValid(code) {
+  const d = code.split('').map(Number);
+  const check = d.pop();
+  const sum = d.reverse().reduce((acc, n, i) => acc + n * (i % 2 === 0 ? 3 : 1), 0);
+  return (10 - (sum % 10)) % 10 === check;
+}
 function normalizeBarcode(v) {
   const s = str(v, 100).replace(/\s/g, '');
   if (!s) return null;
-  return /^[A-Za-z0-9-]{1,64}$/.test(s) ? s : false;
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(s)) return false;
+  if (/^\d{12}$/.test(s) && gtinValid(s)) return '0' + s;
+  return s;
+}
+// Formas antigas do mesmo código (gravadas antes da regra acima).
+function barcodeVariants(code) {
+  return /^0\d{12}$/.test(code) ? [code, code.slice(1)] : [code];
 }
 
 async function assertBarcodeFree(barcode, exceptId) {
   if (!barcode) return;
-  const other = await db.get('SELECT id, name FROM products WHERE barcode = ? AND active = 1 AND id <> ?', [barcode, exceptId || 0]);
+  const v = barcodeVariants(barcode);
+  const other = await db.get(`SELECT id, name FROM products WHERE barcode IN (${v.map(() => '?').join(', ')}) AND active = 1 AND id <> ?`, [...v, exceptId || 0]);
   if (other) throw new HttpError(409, `Esse código de barras já está no produto "${other.name}".`);
 }
 
@@ -326,7 +341,8 @@ app.get('/api/products', require_('estoque.ver', 'mov.entrada', 'mov.saida', 'hi
 app.get('/api/products/by-barcode/:code', require_('estoque.ver', 'mov.entrada', 'mov.saida', 'produtos.gerenciar'), wrap(async (req, res) => {
   const code = normalizeBarcode(req.params.code);
   if (!code) throw new HttpError(400, 'Código de barras inválido.');
-  const found = (await productsWithStock(req.user, { includeInactive: true })).filter((p) => p.barcode === code);
+  const v = barcodeVariants(code);
+  const found = (await productsWithStock(req.user, { includeInactive: true })).filter((p) => v.includes(p.barcode));
   const product = found.find((p) => p.active) || found[0];
   if (!product) throw new HttpError(404, 'Nenhum produto com esse código de barras.');
   res.json(product);
@@ -752,7 +768,8 @@ app.post('/api/ai/label', require_('produtos.gerenciar'), labelLimiter, express.
     const code = normalizeBarcode(data.codigo_barras);
     data.codigo_barras = code || null;
     if (code) {
-      const existing = await db.get('SELECT id, name FROM products WHERE barcode = ? AND active = 1', [code]);
+      const v = barcodeVariants(code);
+      const existing = await db.get(`SELECT id, name FROM products WHERE barcode IN (${v.map(() => '?').join(', ')}) AND active = 1`, v);
       if (existing) data.ja_cadastrado = existing;
     }
   }

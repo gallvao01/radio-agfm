@@ -271,6 +271,16 @@ test('código de barras', async () => {
   // editar mantendo o mesmo código é permitido; desativar libera o código
   assert.equal((await call('a', 'PUT', `/products/${r.data.id}`, { name: 'Fungicida X', category: 'Defensivo', unit: 'L', barcode: '7891234567895', active: false })).status, 200);
   assert.equal((await call('a', 'POST', '/products', { name: 'Fungicida X2', category: 'Defensivo', unit: 'L', barcode: '7891234567895' })).status, 201);
+  // UPC-A (12 dígitos) e o EAN-13 equivalente (0 na frente) são o mesmo produto
+  const upc = await call('a', 'POST', '/products', { name: 'Adjuvante importado', category: 'Defensivo', unit: 'L', barcode: '042100005264' });
+  assert.equal(upc.status, 201);
+  assert.equal((await call('a', 'GET', '/products/by-barcode/042100005264')).data.barcode, '0042100005264');
+  assert.equal((await call('a', 'GET', '/products/by-barcode/0042100005264')).data.name, 'Adjuvante importado');
+  assert.equal((await call('a', 'POST', '/products', { name: 'Cópia', category: 'Defensivo', unit: 'L', barcode: '0042100005264' })).status, 409);
+  // 12 dígitos que não são UPC (dígito verificador não bate) ficam como estão
+  const other = await call('a', 'POST', '/products', { name: 'Código interno', category: 'Defensivo', unit: 'L', barcode: '123456789010' });
+  assert.equal((await call('a', 'GET', '/products/by-barcode/123456789010')).data.barcode, '123456789010');
+  assert.equal(other.status, 201);
 });
 
 test('ler embalagem com IA (cliente simulado)', async () => {

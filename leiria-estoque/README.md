@@ -99,6 +99,10 @@ Em **Admin → Rastreio de atividades** fica o registro de quem fez cada altera�
 ### Código de barras e leitura da embalagem
 
 - **Escanear código de barras**: botão 📷 em *Estoque* (produto já cadastrado → abre a movimentação; código novo → abre o cadastro com o código preenchido), em *Movimentar* (seleciona o produto) e no campo "Código de barras" do cadastro. Usa a câmera traseira do celular. No Android/Chrome usa o leitor nativo; no iPhone e outros navegadores usa um leitor embutido (ZXing). Se a câmera não abrir, dá para digitar o código.
+  - **Sem leitura errada**: o código só é aceito quando sai igual em duas leituras seguidas e, nos códigos de embalagem (EAN/UPC), com o dígito verificador correto. Código digitado com o último dígito errado pede confirmação.
+  - Lê o código **deitado ou em pé** (frascos e galões), com bipe e vibração ao ler. Botão **Lanterna** quando o celular permite (Android), para galpão escuro. Se a pessoa sair do app, a câmera desliga e volta sozinha.
+  - Produto importado (UPC, 12 dígitos) é reconhecido igual, venha a leitura com 12 ou 13 dígitos.
+- **Leitor USB no computador**: um leitor de código de barras USB ou Bluetooth (desses de caixa de loja) funciona sem configurar nada. Em *Estoque* ou *Movimentar*, é só bipar a embalagem: produto cadastrado abre a movimentação; código novo abre o cadastro. No campo "Código de barras" do cadastro, o Enter do leitor não salva o formulário antes da hora.
 - **Ler embalagem com IA** (no cadastro de produto, para quem pode gerenciar produtos): tire uma foto do rótulo e a IA preenche nome comercial, tipo/classe, princípio ativo, fabricante, unidade e código. Os campos preenchidos ficam destacados: **confira antes de salvar**, nada é gravado sozinho. Avisa se o produto já existe. Limite de 10 fotos por minuto por pessoa; exige `ANTHROPIC_API_KEY`.
 - A câmera do navegador **só funciona em HTTPS** (ou `localhost`).
 

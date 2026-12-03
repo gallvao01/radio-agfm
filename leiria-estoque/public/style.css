@@ -323,7 +323,10 @@ body.ai-open .ai-fab { display: none; }
 .scan-frame { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
 .scan-frame i { width: 78%; height: 38%; border: 3px solid rgba(255,255,255,.9); border-radius: 10px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); }
 .scan-dialog.ok .scan-frame i { border-color: #6cc28f; }
-.scan-status { margin: 10px 0; font-size: .9rem; color: var(--muted); min-height: 1.3em; }
+.scan-tools { display: flex; align-items: center; gap: 8px; margin: 10px 0; }
+.scan-tools .btn { flex: 0 0 auto; }
+#scan-torch.on { background: #ffd54a; border-color: #e0b400; color: #3a2c00; }
+.scan-status { flex: 1; margin: 0; font-size: .9rem; color: var(--muted); min-height: 1.3em; }
 .scan-status.error { color: var(--danger); }
 .field-row { display: flex; gap: 8px; align-items: flex-end; }
 .field-row label { flex: 1; }

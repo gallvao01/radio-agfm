@@ -142,7 +142,11 @@
       <video id="scan-video" playsinline muted autoplay></video>
       <div class="scan-frame" aria-hidden="true"><i></i></div>
     </div>
-    <p class="scan-status" id="scan-status" role="status">Abrindo a câmera…</p>
+    <div class="scan-tools">
+      <p class="scan-status" id="scan-status" role="status">Abrindo a câmera…</p>
+      <button class="btn small" type="button" id="scan-torch" hidden aria-label="Ligar ou desligar a lanterna"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10l-2 6v12H9V9L7 3z"/><path d="M12 13v3"/></svg> Lanterna</button>
+      <button class="btn small" type="button" id="scan-retry" hidden>Tentar de novo</button>
+    </div>
     <form id="scan-manual" class="input-btn">
       <input name="code" inputmode="numeric" maxlength="64" placeholder="Ou digite o número do código" autocomplete="off" aria-label="Número do código de barras">
       <button class="btn" type="submit">Usar</button>
