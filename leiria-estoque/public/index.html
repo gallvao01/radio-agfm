@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1a4f94">
+  <title>Estoque · Fazenda Leiria</title>
+  <link rel="icon" href="icons/favicon-64.png" type="image/png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Estoque Leiria">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Login -->
+  <section id="login-view" class="login" hidden>
+    <div class="login-stack">
+    <img src="logo.webp" alt="Fazenda Leiria" class="login-logo" width="900" height="470">
+    <form id="login-form" class="login-card" autocomplete="on">
+      <h1 class="login-title">Controle de estoque</h1>
+      <label>Usuário
+        <input name="username" autocomplete="username" autocapitalize="none" required>
+      </label>
+      <label>Senha
+        <input name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <p class="form-error" id="login-error" hidden></p>
+      <button class="btn primary block" type="submit">Entrar</button>
+    </form>
+    </div>
+  </section>
+
+  <!-- App -->
+  <div id="app-view" class="shell" hidden>
+    <aside class="sidebar">
+      <div class="brand"><img src="logo.webp" alt="Fazenda Leiria" width="900" height="470"><span>Controle de estoque</span></div>
+      <nav id="nav">
+        <a href="#/painel" data-route="painel"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span>Painel</span></a>
+        <a href="#/movimentar" data-route="movimentar"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 20V4M3 8l4-4 4 4M17 4v16M13 16l4 4 4-4"/></svg><span>Movimentar</span></a>
+        <a href="#/estoque" data-route="estoque"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8 12 3 3 8v8l9 5 9-5V8z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg><span>Estoque</span></a>
+        <a href="#/historico" data-route="historico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Histórico</span></a>
+        <a href="#/admin" data-route="admin"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/><path d="m9 12 2 2 4-4"/></svg><span>Admin</span></a>
+      </nav>
+      <div class="user-box">
+        <span id="user-name"></span>
+        <small id="user-role" class="muted"></small>
+        <button class="link" id="btn-password" type="button">Trocar senha</button>
+        <button class="link" id="btn-logout" type="button">Sair</button>
+      </div>
+    </aside>
+    <main id="main" tabindex="-1"></main>
+  </div>
+
+  <!-- Diálogos -->
+  <dialog id="dlg-product">
+    <form id="product-form" method="dialog">
+      <h2 id="product-title">Novo produto</h2>
+      <div class="ai-label" id="ai-label-box" hidden>
+        <button type="button" class="btn ai-label-btn" id="btn-read-label"><span aria-hidden="true">✦</span> Ler embalagem com IA</button>
+        <input type="file" id="label-file" accept="image/*" capture="environment" hidden>
+        <div class="ai-label-status" id="label-status" hidden>
+          <img id="label-thumb" alt="Foto da embalagem" width="56" height="56">
+          <span id="label-msg"></span>
+        </div>
+      </div>
+      <div class="grid2">
+        <label class="span2">Nome do produto *<input name="name" required maxlength="150" placeholder="Ex.: Glifosato 480"></label>
+        <label>Categoria *<select name="category" required></select></label>
+        <label>Tipo / classe<input name="subtype" maxlength="60" list="subtypes" placeholder="Ex.: Herbicida"></label>
+        <label>Unidade *<select name="unit" required></select></label>
+        <label>Estoque mínimo<input name="min_stock" inputmode="decimal" placeholder="0"></label>
+        <label class="span2">Código de barras
+          <div class="input-btn"><input name="barcode" maxlength="64" inputmode="numeric" autocomplete="off" placeholder="Escaneie ou digite"><button type="button" class="btn" id="btn-scan-barcode" aria-label="Escanear código de barras com a câmera"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg> Escanear</button></div>
+        </label>
+        <label class="defensivo-only">Princípio ativo<input name="active_ingredient" maxlength="200"></label>
+        <label class="defensivo-only">Fabricante<input name="manufacturer" maxlength="150"></label>
+        <label class="span2">Observações<textarea name="notes" rows="2" maxlength="2000"></textarea></label>
+        <label class="check span2" id="product-active-wrap" hidden><input type="checkbox" name="active"> Produto ativo</label>
+      </div>
+      <datalist id="subtypes">
+        <option value="Herbicida"><option value="Fungicida"><option value="Inseticida"><option value="Acaricida">
+        <option value="Nematicida"><option value="Adjuvante"><option value="Tratamento de sementes">
+        <option value="Soja em grão"><option value="Milho em grão"><option value="Adubo NPK"><option value="Ureia"><option value="Calcário">
+      </datalist>
+      <p class="form-error" hidden></p>
+      <div class="actions"><button class="btn" value="cancel" formnovalidate>Cancelar</button><button class="btn primary" type="submit">Salvar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-password">
+    <form id="password-form" method="dialog">
+      <h2>Trocar senha</h2>
+      <p class="muted" id="password-forced" hidden>Por segurança, troque a senha provisória antes de continuar.</p>
+      <label>Senha atual<input name="current" type="password" autocomplete="current-password" required></label>
+      <label>Nova senha (mín. 8 caracteres)<input name="next" type="password" autocomplete="new-password" minlength="8" required></label>
+      <label>Repita a nova senha<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
+      <p class="form-error" hidden></p>
+      <div class="actions"><button class="btn" value="cancel" id="password-cancel" formnovalidate>Cancelar</button><button class="btn primary" type="submit">Salvar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-user">
+    <form id="user-form" method="dialog">
+      <h2 id="user-title">Novo usuário</h2>
+      <label>Nome<input name="name" required maxlength="120"></label>
+      <label>Usuário (login)<input name="username" required maxlength="60" autocapitalize="none" pattern="[a-z0-9._\-]{3,60}"></label>
+      <label>Cargo<select name="role_id" required></select></label>
+      <p class="small muted" id="user-role-desc"></p>
+      <label><span id="user-pwd-label">Senha provisória</span><input name="password" type="text" minlength="8" autocomplete="off"></label>
+      <label class="check" id="user-active-wrap" hidden><input type="checkbox" name="active"> Acesso ativo</label>
+      <p class="muted small">A pessoa será obrigada a trocar a senha provisória no primeiro acesso.</p>
+      <p class="form-error" hidden></p>
+      <div class="actions"><button class="btn" value="cancel" formnovalidate>Cancelar</button><button class="btn primary" type="submit">Salvar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-cancel">
+    <form id="cancel-form" method="dialog">
+      <h2>Cancelar movimentação</h2>
+      <p id="cancel-desc" class="muted"></p>
+      <p class="small">O registro não é apagado: fica no histórico marcado como cancelado e deixa de contar no estoque.</p>
+      <label>Motivo *<textarea name="reason" rows="2" required maxlength="500"></textarea></label>
+      <p class="form-error" hidden></p>
+      <div class="actions"><button class="btn" value="cancel" formnovalidate>Voltar</button><button class="btn danger" type="submit">Cancelar movimentação</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-confirm" class="confirm-dialog">
+    <form method="dialog" id="confirm-form">
+      <h2 id="confirm-title">Confirmar</h2>
+      <div id="confirm-body"></div>
+      <div class="actions"><button class="btn" value="no" type="submit">Corrigir</button><button class="btn primary" value="yes" type="submit" id="confirm-ok">Confirmar</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-scan" class="scan-dialog">
+    <div class="scan-head"><h2>Escanear código de barras</h2><button class="icon-btn" type="button" id="scan-close" aria-label="Fechar">✕</button></div>
+    <div class="scan-video">
+      <video id="scan-video" playsinline muted autoplay></video>
+      <div class="scan-frame" aria-hidden="true"><i></i></div>
+    </div>
+    <div class="scan-tools">
+      <p class="scan-status" id="scan-status" role="status">Abrindo a câmera…</p>
+      <button class="btn small" type="button" id="scan-torch" hidden aria-label="Ligar ou desligar a lanterna"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10l-2 6v12H9V9L7 3z"/><path d="M12 13v3"/></svg> Lanterna</button>
+      <button class="btn small" type="button" id="scan-retry" hidden>Tentar de novo</button>
+    </div>
+    <form id="scan-manual" class="input-btn">
+      <input name="code" inputmode="numeric" maxlength="64" placeholder="Ou digite o número do código" autocomplete="off" aria-label="Número do código de barras">
+      <button class="btn" type="submit">Usar</button>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-role" class="wide">
+    <form id="role-form" method="dialog">
+      <h2 id="role-title">Novo cargo</h2>
+      <div class="grid2">
+        <label>Nome do cargo *<input name="name" required maxlength="60" placeholder="Ex.: Operador de armazém"></label>
+        <label>Descrição<input name="description" maxlength="300" placeholder="Para que serve este cargo"></label>
+      </div>
+      <fieldset>
+        <legend>O que este cargo pode fazer</legend>
+        <div id="role-perms" class="perm-grid"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Categorias que o cargo enxerga</legend>
+        <p class="small muted">Deixe todas desmarcadas para liberar todas. Marcando algumas, o cargo só vê e movimenta produtos dessas categorias.</p>
+        <div id="role-cats" class="perm-grid"></div>
+      </fieldset>
+      <p class="form-error" hidden></p>
+      <div class="actions"><button class="btn danger-outline" type="button" id="role-delete" hidden>Excluir cargo</button><span class="spacer"></span><button class="btn" value="cancel" formnovalidate>Cancelar</button><button class="btn primary" type="submit">Salvar</button></div>
+    </form>
+  </dialog>
+
+  <!-- Assistente de IA -->
+  <button id="ai-fab" class="ai-fab" type="button" hidden aria-controls="ai-panel" aria-expanded="false"><span aria-hidden="true">✦</span> Assistente</button>
+  <aside id="ai-panel" class="ai-panel" hidden aria-label="Assistente de IA">
+    <header class="ai-head">
+      <div><strong>Assistente Leiria</strong><span class="small muted">Pergunte sobre o estoque ou o sistema</span></div>
+      <div class="ai-head-actions"><button class="link small" id="ai-clear" type="button">Nova conversa</button><button class="icon-btn" id="ai-close" type="button" aria-label="Fechar">✕</button></div>
+    </header>
+    <div id="ai-log" class="ai-log" aria-live="polite"></div>
+    <form id="ai-form" class="ai-form">
+      <textarea id="ai-input" rows="1" maxlength="2000" placeholder="Ex.: quanto tenho de soja?" aria-label="Sua pergunta"></textarea>
+      <button class="btn primary" type="submit" id="ai-send">Enviar</button>
+    </form>
+  </aside>
+
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
